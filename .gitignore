@@ -15,3 +15,8 @@ env/
 # İşletim Sistemi Kalıntıları
 .DS_Store
 Thumbs.db
+
+# Yapay Zeka Veri Seti ve Modelleri
+siha_dataset/
+runs/
+*.pt
