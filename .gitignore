@@ -1,0 +1,17 @@
+# Python ve Sanal Ortamlar
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+env/
+.env
+
+# Gazebo & Simülasyon Logları
+*.log
+*.csv
+*.tlog
+*.bin
+
+# İşletim Sistemi Kalıntıları
+.DS_Store
+Thumbs.db
