@@ -11,6 +11,10 @@ env/
 *.csv
 *.tlog
 *.bin
+*.BIN
+*.DAT
+logs/
+terrain/
 
 # İşletim Sistemi Kalıntıları
 .DS_Store
