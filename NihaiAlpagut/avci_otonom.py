@@ -343,6 +343,8 @@ class AlpagutAvciTakip:
         self.son_hedef_cy = None
         self.son_hedef_kutu = None
         self.son_hedef_conf = 0.0
+        self.anlik_cmd_roll = 0.0
+        self.anlik_cmd_pitch = 0.0
         self.pencere_adi = "Alpagut Avci Otonom Takip (IBVS)"
 
     def baslat(self):
@@ -452,6 +454,8 @@ class AlpagutAvciTakip:
                     self.anlik_hata_y = hata_y
                     print(f"[STATIK TEST] Hedef Tespit Edildi (%{hedef_conf*100:.0f}) | Sapma X:{hata_x:+4d} Y:{hata_y:+4d}", end='\r')
                 else:
+                    self.anlik_hata_x = 0
+                    self.anlik_hata_y = 0
                     print("[STATIK TEST] Hedef araniyor (Kamera devrede)...", end='\r')
 
             # --- DURUM C: PISTTE YER TAKSI TESTI ---
@@ -588,16 +592,18 @@ class AlpagutAvciTakip:
             cv2.circle(frame, (cizilecek_cx, cizilecek_cy), 5, kutu_renk, -1)
             cv2.line(frame, (ekran_cx, ekran_cy), (cizilecek_cx, cizilecek_cy), (255, 0, 0), 2)
 
-            etiket = f"HEDEF %{hedef_conf*100:.0f}" if self.durum in ["TAKIP", "KALKIS"] else "TAHMINI HEDEF"
+            etiket = f"HEDEF %{hedef_conf*100:.0f}" if self.durum in ["TAKIP", "KALKIS", "STATIK_TEST", "YER_TAKSI"] else "TAHMINI HEDEF"
             cv2.putText(frame, etiket, (x1, max(20, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, kutu_renk, 2)
 
         # Sol Ust Bilgi Paneli (OSD)
         if self.durum == "TAKIP":
             renk = (0, 255, 0)
-        elif self.durum == "TAHMINI_TAKIP":
+        elif self.durum in ["TAHMINI_TAKIP", "STATIK_TEST"]:
             renk = (0, 255, 255)
         elif self.durum == "KALKIS":
             renk = (255, 100, 0)
+        elif self.durum == "YER_TAKSI":
+            renk = (255, 200, 0)
         else:
             renk = (0, 165, 255)
 
@@ -610,6 +616,13 @@ class AlpagutAvciTakip:
         if self.durum in ["TAKIP", "TAHMINI_TAKIP"]:
             cv2.putText(frame, f"Piksel Hata: ({self.anlik_hata_x:+4d}, {self.anlik_hata_y:+4d})", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
             cv2.putText(frame, f"Emir: Roll {math.degrees(self.anlik_cmd_roll):+5.1f}* | Pitch {math.degrees(self.anlik_cmd_pitch):+5.1f}*", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, renk, 1)
+        elif self.durum == "STATIK_TEST":
+            cv2.putText(frame, f"Piksel Hata: ({self.anlik_hata_x:+4d}, {self.anlik_hata_y:+4d})", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+            durum_metin = f"HEDEF KILITLI (%{hedef_conf*100:.0f})" if hedef_kutu is not None else "HEDEF ARANIYOR"
+            cv2.putText(frame, f"Statik Test: {durum_metin}", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        elif self.durum == "YER_TAKSI":
+            cv2.putText(frame, f"Piksel Hata: ({self.anlik_hata_x:+4d}, {self.anlik_hata_y:+4d})", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+            cv2.putText(frame, "Pistte Taksi Takibi", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         elif self.durum == "KALKIS":
             cv2.putText(frame, f"Kalkis Tirmanisi: {self.otopilot.irtifa_agl:.1f}m / 22.0m", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
             durum_not = "Hedef Kilitli (Tirmanis Suruyor)" if hedef_kutu is not None else "Pistten havalaniliyor..."
