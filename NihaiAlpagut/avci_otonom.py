@@ -1,22 +1,29 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Alpagut Otonom IHA Hedef Takip Sistemi (IBVS + YOLOv8)
-Sabit Kanatli Mini Talon V-Tail Icin Gercek Zamanli Otonom Takip
+Alpagut Otonom IHA Hedef Takip Sistemi (Goruntu Tabanli PID Gudumu + YOLOv8)
+Sabit Kanatli Mini Talon V-Tail Icin Gercek Zamanli Otonom Takip ve Ucus Loglama Altyapisi
 
 Ozellikler:
   1. Aninda Goruntu: Kamera penceresi 1. saniyede acilir, kalkis ve tirmanis canli izlenir.
-  2. 360 Derece Aktif Arama (Search Loiter): Duz gidip kaybolmak yerine, gokyuzunde
-     dairesel devriye atarak kuklayi 360 derece tarar ve karsilasma garantisi saglar.
-  3. Kesintisiz Takip Hafizasi (Dead Reckoning): Uzaktaki kucuk hedefler anlik titresimle
-     kacsa bile 0.75s boyunca manevrayi koruyarak hedefin peşini birakmaz.
+  2. 360 Derece Aktif Arama (Search Loiter): Dairesel devriye ile hedef arar.
+  3. Komut Tutma (Command Hold): Anlik tespit kayiplarinda son gecerli komutu korur.
+  4. Tam Kapsamli Ucus Loglama (Bolum 2 a-d): Her karede tespit, piksel hatasi, komut,
+     otopilot telemetrisi, Gazebo gercek hedef konumu (GT) ve uctan uca gecikmeyi CSV olarak kaydeder.
+  5. Goruntu Derotasyonu (--derotate) ve Kahin Baz Yontem (--oracle) destekleri.
 """
 
+import os
+import csv
+import json
 import time
 import math
 import sys
+import platform
+import subprocess
 import threading
 import argparse
+from datetime import datetime
 import numpy as np
 import cv2
 from ultralytics import YOLO
@@ -26,14 +33,21 @@ from pymavlink import mavutil
 try:
     from gz.transport13 import Node
     from gz.msgs10.image_pb2 import Image
+    from gz.msgs10.pose_v_pb2 import Pose_V
 except ImportError:
     try:
         from gz.transport12 import Node
         from gz.msgs9.image_pb2 import Image
+        from gz.msgs9.pose_v_pb2 import Pose_V
     except ImportError:
         print("[HATA] Gazebo Transport kutuphanesi bulunamadi!")
         print("Lutfen gz-transport yuklu Python ortaminda calistirin.")
         sys.exit(1)
+
+# Mini Talon STL kanat acikligi (sol + sag kanat: -0.64m .. +0.64m) ve SDF kamera HFOV
+KUKLA_KANAT_ACIKLIGI_M = 1.28
+KAMERA_HFOV_RAD = 0.80
+KAMERA_OFSET_BODY = np.array([0.55, 0.0, 0.10], dtype=np.float64)
 
 
 def euler_to_quaternion(roll, pitch, yaw):
@@ -50,6 +64,27 @@ def euler_to_quaternion(roll, pitch, yaw):
     y = cr * sp * cy + sr * cp * sy
     z = cr * cp * sy - sr * sp * cy
     return [w, x, y, z]
+
+
+def quat_to_rot_matrix(qw, qx, qy, qz):
+    """Quaternion (w, x, y, z) -> 3x3 donus matrisi (Body -> World)"""
+    n = math.sqrt(qw*qw + qx*qx + qy*qy + qz*qz)
+    if n < 1e-9:
+        return np.eye(3, dtype=np.float64)
+    w, x, y, z = qw/n, qx/n, qy/n, qz/n
+    return np.array([
+        [1.0 - 2.0*(y*y + z*z), 2.0*(x*y - w*z),       2.0*(x*z + w*y)],
+        [2.0*(x*y + w*z),       1.0 - 2.0*(x*x + z*z), 2.0*(y*z - w*x)],
+        [2.0*(x*z - w*y),       2.0*(y*z + w*x),       1.0 - 2.0*(x*x + y*y)]
+    ], dtype=np.float64)
+
+
+def git_commit_al():
+    try:
+        out = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL)
+        return out.decode("utf-8").strip()
+    except Exception:
+        return "bilinmiyor"
 
 
 # ==============================================================================
@@ -114,6 +149,11 @@ class OtopilotYonetici:
         self.irtifa_agl = 0.0
         self.hava_hizi = 0.0
         self.pusula = 0.0
+        self.roll_deg = 0.0
+        self.pitch_deg = 0.0
+        self.yaw_deg = 0.0
+        self.lat = 0.0
+        self.lon = 0.0
         self.aktif_mod = "BILINMIYOR"
 
     def baglan(self):
@@ -143,7 +183,10 @@ class OtopilotYonetici:
             return
 
         while True:
-            msg = self.master.recv_match(type=['VFR_HUD', 'HEARTBEAT', 'GLOBAL_POSITION_INT'], blocking=False)
+            msg = self.master.recv_match(
+                type=['VFR_HUD', 'HEARTBEAT', 'GLOBAL_POSITION_INT', 'ATTITUDE'],
+                blocking=False
+            )
             if msg is None:
                 break
 
@@ -158,6 +201,12 @@ class OtopilotYonetici:
                 self.pusula = msg.heading
             elif msg_type == 'GLOBAL_POSITION_INT':
                 self.irtifa_agl = max(0.0, msg.relative_alt / 1000.0)
+                self.lat = msg.lat / 1e7
+                self.lon = msg.lon / 1e7
+            elif msg_type == 'ATTITUDE':
+                self.roll_deg = math.degrees(msg.roll)
+                self.pitch_deg = math.degrees(msg.pitch)
+                self.yaw_deg = math.degrees(msg.yaw)
             elif msg_type == 'HEARTBEAT':
                 mod_sayi = msg.custom_mode
                 for mod_adi, no in self.master.mode_mapping().items():
@@ -190,7 +239,7 @@ class OtopilotYonetici:
 
     def motor_arm_et(self, max_deneme=15):
         print("[OTOPILOT] Motorlar ARM ediliyor...")
-        for i in range(max_deneme):
+        for _ in range(max_deneme):
             self.master.mav.command_long_send(
                 self.master.target_system,
                 self.master.target_component,
@@ -255,13 +304,14 @@ class OtopilotYonetici:
 
 
 # ==============================================================================
-# 3. KAMERA ALICI (GAZEBO TRANSPORT)
+# 3. KAMERA VE GAZEBO POZISYON ALICILARI (GROUND TRUTH)
 # ==============================================================================
 class GazeboKameraAlici:
     def __init__(self, topic="/camera"):
         self.topic = topic
         self.node = None
         self.son_kare = None
+        self.son_kare_zamani = None
         self.kilit = threading.Lock()
 
     def _goruntu_callback(self, msg):
@@ -269,8 +319,10 @@ class GazeboKameraAlici:
         try:
             frame = im.reshape((msg.height, msg.width, 3))
             frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+            simdi = time.perf_counter()
             with self.kilit:
                 self.son_kare = frame
+                self.son_kare_zamani = simdi
         except Exception:
             pass
 
@@ -287,12 +339,187 @@ class GazeboKameraAlici:
     def kare_al(self):
         with self.kilit:
             if self.son_kare is not None:
-                return self.son_kare.copy()
-            return None
+                return self.son_kare.copy(), self.son_kare_zamani
+            return None, None
+
+
+class GazeboPoseAlici:
+    """Gazebo /world/runway/pose/info topic'inden avci ve kukla gercek (Ground Truth) konumlarini alir"""
+    def __init__(self, world_name="runway", avci_model="mini_talon_vtail", hedef_model="kukla"):
+        self.topics = [
+            f"/world/{world_name}/pose/info",
+            f"/world/{world_name}/dynamic_pose/info"
+        ]
+        self.avci_model = avci_model
+        self.hedef_model = hedef_model
+        self.node = None
+        self.kilit = threading.Lock()
+        self.avci_pose = None   # (pos np.array(3), quat (w,x,y,z))
+        self.hedef_pose = None  # (pos np.array(3), quat (w,x,y,z))
+        self.son_guncelleme = None
+
+    def _pose_callback(self, msg):
+        avci_p = None
+        hedef_p = None
+        for p in msg.pose:
+            if p.name == self.avci_model:
+                avci_p = (
+                    np.array([p.position.x, p.position.y, p.position.z], dtype=np.float64),
+                    (p.orientation.w, p.orientation.x, p.orientation.y, p.orientation.z)
+                )
+            elif p.name == self.hedef_model:
+                hedef_p = (
+                    np.array([p.position.x, p.position.y, p.position.z], dtype=np.float64),
+                    (p.orientation.w, p.orientation.x, p.orientation.y, p.orientation.z)
+                )
+
+        if avci_p is not None or hedef_p is not None:
+            with self.kilit:
+                if avci_p is not None:
+                    self.avci_pose = avci_p
+                if hedef_p is not None:
+                    self.hedef_pose = hedef_p
+                self.son_guncelleme = time.time()
+
+    def baslat(self):
+        self.node = Node()
+        basarili = False
+        for t in self.topics:
+            if self.node.subscribe(Pose_V, t, self._pose_callback):
+                print(f"[GAZEBO GT] Gercek konum akisina baglanildi: {t}")
+                basarili = True
+        if not basarili:
+            print("[GAZEBO GT UYARI] Pose topic'lerine baglanilamadi; GT alanlari bos kaydedilecek.")
+        return basarili
+
+    def gercek_durum_al(self, img_w=1280, img_h=720, hfov_rad=KAMERA_HFOV_RAD):
+        """Gercek mesafe, bakiş acisi, kamera izdüşümü ve FOV icinde olup olmadigini hesaplar"""
+        with self.kilit:
+            avci = self.avci_pose
+            hedef = self.hedef_pose
+
+        bos = {
+            "avci_x": np.nan, "avci_y": np.nan, "avci_z": np.nan,
+            "kukla_x": np.nan, "kukla_y": np.nan, "kukla_z": np.nan,
+            "gt_dist_m": np.nan, "gt_az_deg": np.nan, "gt_el_deg": np.nan,
+            "gt_proj_u": np.nan, "gt_proj_v": np.nan, "gt_in_fov": 0
+        }
+        if avci is None or hedef is None:
+            return bos
+
+        p_avci, q_avci = avci
+        p_hedef, _ = hedef
+        R_avci = quat_to_rot_matrix(*q_avci)
+
+        # Kamera govdeye gore (0.55, 0, 0.10) noktasinda ve +X yonune bakiyor
+        p_cam = p_avci + R_avci @ KAMERA_OFSET_BODY
+        delta_world = p_hedef - p_cam
+        dist_m = float(np.linalg.norm(delta_world))
+
+        # Body/Kamera ekseninde: x_fwd (+ileri), y_left (+sol), z_up (+yukari)
+        rel_body = R_avci.T @ delta_world
+        x_fwd, y_left, z_up = float(rel_body[0]), float(rel_body[1]), float(rel_body[2])
+
+        az_deg = math.degrees(math.atan2(-y_left, x_fwd))   # +: Sag
+        el_deg = math.degrees(math.atan2(z_up, x_fwd))      # +: Yukari
+
+        fx = img_w / (2.0 * math.tan(hfov_rad / 2.0))
+        if x_fwd > 0.2:
+            proj_u = (img_w / 2.0) + fx * (-y_left / x_fwd)
+            proj_v = (img_h / 2.0) - fx * (z_up / x_fwd)
+            in_fov = 1 if (0.0 <= proj_u < img_w and 0.0 <= proj_v < img_h) else 0
+        else:
+            proj_u = np.nan
+            proj_v = np.nan
+            in_fov = 0
+
+        return {
+            "avci_x": float(p_avci[0]), "avci_y": float(p_avci[1]), "avci_z": float(p_avci[2]),
+            "kukla_x": float(p_hedef[0]), "kukla_y": float(p_hedef[1]), "kukla_z": float(p_hedef[2]),
+            "gt_dist_m": dist_m,
+            "gt_az_deg": az_deg,
+            "gt_el_deg": el_deg,
+            "gt_proj_u": float(proj_u) if not np.isnan(proj_u) else np.nan,
+            "gt_proj_v": float(proj_v) if not np.isnan(proj_v) else np.nan,
+            "gt_in_fov": in_fov
+        }
 
 
 # ==============================================================================
-# 4. ANA TAKIP VE IBVS MOTORU
+# 4. UCUS LOGLAMA ALTYAPISI (Bolum 2 a-d)
+# ==============================================================================
+class UcusLoglayici:
+    """Her karede tespit, hata/komut, telemetri, Gazebo GT ve gecikme verilerini CSV'ye kaydeder"""
+    ALANLAR = [
+        "timestamp", "elapsed_s", "frame_id", "durum", "otopilot_mod",
+        # (a) Tespit sonuclari
+        "det_var", "det_conf", "bbox_x1", "bbox_y1", "bbox_x2", "bbox_y2",
+        "det_cx", "det_cy", "bbox_w", "bbox_h",
+        # (b) Piksel hatasi ve uretilen komutlar
+        "err_x", "err_y", "norm_err_x", "norm_err_y",
+        "cmd_roll_deg", "cmd_pitch_deg", "cmd_thrust",
+        # (c) ArduPilot telemetrisi + Avci Gazebo konumu
+        "uav_lat", "uav_lon", "uav_alt_agl", "uav_alt_asl", "uav_airspeed",
+        "uav_heading_deg", "uav_roll_deg", "uav_pitch_deg", "uav_yaw_deg",
+        "gz_avci_x", "gz_avci_y", "gz_avci_z",
+        # (d) Gazebo gercek hedef (kukla) konumu ve aci/mesafe/FOV karsilastirmasi
+        "gz_kukla_x", "gz_kukla_y", "gz_kukla_z",
+        "gt_dist_m", "gt_az_deg", "gt_el_deg", "gt_proj_u", "gt_proj_v", "gt_in_fov",
+        "est_dist_m",
+        # Gecikme olcumu (Bolum 4.4)
+        "frame_age_ms", "infer_ms", "total_loop_ms"
+    ]
+
+    def __init__(self, args, log_dir="logs"):
+        os.makedirs(log_dir, exist_ok=True)
+        ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        taban = f"ucus_{args.senaryo}_{ts_str}"
+        self.csv_yolu = os.path.join(log_dir, f"{taban}.csv")
+        self.meta_yolu = os.path.join(log_dir, f"{taban}_meta.json")
+
+        self.dosya = open(self.csv_yolu, "w", newline="", encoding="utf-8")
+        self.yazici = csv.DictWriter(self.dosya, fieldnames=self.ALANLAR)
+        self.yazici.writeheader()
+
+        meta = {
+            "senaryo": args.senaryo,
+            "ruzgar_profili": args.ruzgar,
+            "commit": git_commit_al(),
+            "baslangic_zamani": datetime.now().isoformat(),
+            "model": args.model,
+            "conf": args.conf,
+            "imgsz": args.imgsz,
+            "derotate": bool(args.derotate),
+            "oracle_gt": bool(args.oracle),
+            "komut_tutma_s": 0.85,
+            "pid_kazanclar": {
+                "kp_roll": args.kp_roll, "ki_roll": args.ki_roll, "kd_roll": args.kd_roll,
+                "kp_pitch": args.kp_pitch, "ki_pitch": args.ki_pitch, "kd_pitch": args.kd_pitch
+            },
+            "donanim": platform.processor() or platform.machine(),
+            "python": platform.python_version()
+        }
+        with open(self.meta_yolu, "w", encoding="utf-8") as mf:
+            json.dump(meta, mf, indent=2, ensure_ascii=False)
+
+        self.satir_sayisi = 0
+        print(f"[LOG] Ucus kaydi baslatildi -> {self.csv_yolu}")
+
+    def kaydet(self, satir):
+        self.yazici.writerow(satir)
+        self.satir_sayisi += 1
+        if self.satir_sayisi % 25 == 0:
+            self.dosya.flush()
+
+    def kapat(self):
+        if self.dosya and not self.dosya.closed:
+            self.dosya.flush()
+            self.dosya.close()
+            print(f"[LOG] Kayit kapatildi ({self.satir_sayisi} kare kaydedildi): {self.csv_yolu}")
+
+
+# ==============================================================================
+# 5. ANA TAKIP VE GUDUM MOTORU
 # ==============================================================================
 class AlpagutAvciTakip:
     def __init__(self, args):
@@ -324,16 +551,22 @@ class AlpagutAvciTakip:
 
         self.otopilot = OtopilotYonetici(baglanti_adresi=self.args.connection)
         self.kamera = GazeboKameraAlici(topic=self.args.camera_topic)
+        self.gt_pose = GazeboPoseAlici()
+        self.loglayici = UcusLoglayici(args)
 
-        print(f"[YOLO] Model yukleniyor: {self.args.model} ...")
-        self.model = YOLO(self.args.model)
-        print("[YOLO] Model hazir.")
+        if not self.args.oracle:
+            print(f"[YOLO] Model yukleniyor: {self.args.model} ...")
+            self.model = YOLO(self.args.model)
+            print("[YOLO] Model hazir.")
+        else:
+            self.model = None
+            print("[ORACLE MODU] Kahin baz yontem aktif (Gazebo GT hedef izdusumu kullaniliyor).")
 
         # Durum Yonetimi
         self.durum = "BASLANGIC"
         self.son_gorulme_zamani = None
         self.hedef_kayip_esigi = 1.5   # 1.5s sonra aramaya don
-        self.tahmin_esigi = 0.85       # Ilk 0.85s manevrayi koru (hedefin pesini birakma)
+        self.komut_tutma_esigi = 0.85  # Ilk 0.85s son komutu koru (Command Hold)
         self.calisiyor = True
 
         # Telemetri & OSD
@@ -345,10 +578,20 @@ class AlpagutAvciTakip:
         self.son_hedef_conf = 0.0
         self.anlik_cmd_roll = 0.0
         self.anlik_cmd_pitch = 0.0
-        self.pencere_adi = "Alpagut Avci Otonom Takip (IBVS)"
+        self.pencere_adi = "Alpagut Avci Otonom Takip"
+
+    def _hata_derotasyon(self, hata_x, hata_y):
+        """Ucak yatis (roll) yaptikca kamera donmesini telafi eder (dunya ufuk ekseni)"""
+        if not self.args.derotate:
+            return hata_x, hata_y
+        phi = math.radians(self.otopilot.roll_deg)
+        ex_w = hata_x * math.cos(phi) - hata_y * math.sin(phi)
+        ey_w = hata_x * math.sin(phi) + hata_y * math.cos(phi)
+        return ex_w, ey_w
 
     def baslat(self):
         self.otopilot.baglan()
+        self.gt_pose.baslat()
 
         if not self.kamera.baslat():
             print("[HATA] Kamera baslatilamadi, cikiliyor.")
@@ -365,14 +608,14 @@ class AlpagutAvciTakip:
             time.sleep(0.3)
             self.otopilot.motor_arm_et()
         else:
-            # Standart Havada Takip: Kalkisi baslat ve kamerayi aninda ac!
             self.durum = "KALKIS"
             self.otopilot.takeoff_baslat(hedef_irtifa=self.args.target_alt)
 
-        print("=" * 65)
-        print("  ALPAGUT AVCI OTONOM IBVS SISTEMI CANLI AKISTA")
-        print("  Kamera aninda aciliyor... Cikis icin OpenCV penceresinde ESC'ye basin.")
-        print("=" * 65)
+        print("=" * 68)
+        print("  ALPAGUT AVCI OTONOM TAKIP & LOGLAMA SISTEMI CANLI AKISTA")
+        print(f"  Senaryo: {self.args.senaryo} | Derotasyon: {self.args.derotate} | Oracle: {self.args.oracle}")
+        print("  Cikis icin OpenCV penceresinde ESC veya Q tusuna basin.")
+        print("=" * 68)
 
         self._takip_dongusu()
 
@@ -380,100 +623,128 @@ class AlpagutAvciTakip:
         cv2.namedWindow(self.pencere_adi, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.pencere_adi, self.args.win_w, self.args.win_h)
 
+        baslangic_t = time.time()
+        frame_id = 0
+
         while self.calisiyor:
+            loop_t0 = time.perf_counter()
             self.otopilot.telemetri_guncelle()
 
-            frame = self.kamera.kare_al()
+            frame, kare_zamani = self.kamera.kare_al()
             if frame is None:
                 time.sleep(0.01)
                 continue
 
+            frame_id += 1
             h, w, _ = frame.shape
             ekran_cx, ekran_cy = w // 2, h // 2
             simdiki_zaman = time.time()
+            frame_age_ms = (loop_t0 - kare_zamani) * 1000.0 if kare_zamani is not None else 0.0
+
+            # Gazebo gercek konum (Ground Truth) verisini cek
+            gt = self.gt_pose.gercek_durum_al(img_w=w, img_h=h, hfov_rad=KAMERA_HFOV_RAD)
+            fx = w / (2.0 * math.tan(KAMERA_HFOV_RAD / 2.0))
 
             # -------------------------------------------------------------
-            # ADIM 1: HEDEF TESPITI (YOLOv8)
+            # ADIM 1: HEDEF TESPITI (YOLOv8 veya ORACLE GT BAZ YONTEM)
             # -------------------------------------------------------------
-            results = self.model(frame, imgsz=self.args.imgsz, conf=self.args.conf, verbose=False)
-
+            t_inf0 = time.perf_counter()
             hedef_bulundu = False
             hedef_kutu = None
             hedef_cx, hedef_cy = None, None
             hedef_conf = 0.0
+            est_dist_m = np.nan
 
-            for r in results:
-                for box in r.boxes:
-                    x1, y1, x2, y2 = map(int, box.xyxy[0])
-                    hedef_cx = (x1 + x2) // 2
-                    hedef_cy = (y1 + y2) // 2
-                    hedef_kutu = (x1, y1, x2, y2)
-                    hedef_conf = float(box.conf[0])
+            if self.args.oracle:
+                if gt["gt_in_fov"] == 1 and not np.isnan(gt["gt_proj_u"]):
+                    hedef_cx = int(round(gt["gt_proj_u"]))
+                    hedef_cy = int(round(gt["gt_proj_v"]))
+                    kutu_r = max(8, int(round((KUKLA_KANAT_ACIKLIGI_M * fx) / max(5.0, gt["gt_dist_m"]) / 2.0)))
+                    hedef_kutu = (hedef_cx - kutu_r, hedef_cy - kutu_r // 2, hedef_cx + kutu_r, hedef_cy + kutu_r // 2)
+                    hedef_conf = 1.0
                     hedef_bulundu = True
-                    break
-                if hedef_bulundu:
-                    break
+            else:
+                results = self.model(frame, imgsz=self.args.imgsz, conf=self.args.conf, verbose=False)
+                # En yuksek guven skorlu kutuyu sec
+                best_conf = -1.0
+                for r in results:
+                    for box in r.boxes:
+                        c = float(box.conf[0])
+                        if c > best_conf:
+                            best_conf = c
+                            x1, y1, x2, y2 = map(int, box.xyxy[0])
+                            hedef_cx = (x1 + x2) // 2
+                            hedef_cy = (y1 + y2) // 2
+                            hedef_kutu = (x1, y1, x2, y2)
+                            hedef_conf = c
+                            hedef_bulundu = True
 
-            if hedef_bulundu:
+            infer_ms = (time.perf_counter() - t_inf0) * 1000.0
+
+            if hedef_bulundu and hedef_kutu is not None:
                 self.son_gorulme_zamani = simdiki_zaman
                 self.son_hedef_cx = hedef_cx
                 self.son_hedef_cy = hedef_cy
                 self.son_hedef_kutu = hedef_kutu
                 self.son_hedef_conf = hedef_conf
+                bw = max(1, hedef_kutu[2] - hedef_kutu[0])
+                est_dist_m = (KUKLA_KANAT_ACIKLIGI_M * fx) / float(bw)
 
             kayip_suresi = 999.0 if self.son_gorulme_zamani is None else (simdiki_zaman - self.son_gorulme_zamani)
+
+            # Loglanacak anlik hata ve komut degiskenleri
+            log_err_x = 0
+            log_err_y = 0
+            log_norm_x = 0.0
+            log_norm_y = 0.0
+            log_cmd_thrust = 0.0
 
             # -------------------------------------------------------------
             # ADIM 2: DURUM MAKINESI VE AERODINAMIK KONTROL YONETIMI
             # -------------------------------------------------------------
-
-            # --- DURUM A: KALKIS ASAMASI (Kamera Canli, Guvenli Irtifaya Kadar Duz Tirmanis) ---
             if self.durum == "KALKIS":
-                # Guvenli irtifaya (22.0 metre AGL) ulasilinca otomatik GUIDED moda gec
                 if self.otopilot.irtifa_agl >= 22.0:
                     print(f"\n[KALKIS TAMAMLANDI] Guvenli irtifaya ulasildi ({self.otopilot.irtifa_agl:.1f}m)!")
                     self.otopilot.mod_degistir('GUIDED')
-                    if hedef_bulundu or (kayip_suresi <= self.tahmin_esigi):
+                    if hedef_bulundu or (kayip_suresi <= self.komut_tutma_esigi):
                         self.durum = "TAKIP"
-                        print("[OTOPILOT] Hedefe kilitlenildi! GUIDED IBVS Takip devrede.\n")
+                        print("[OTOPILOT] Hedefe kilitlenildi! GUIDED Takip devrede.\n")
                     else:
                         self.durum = "ARAMA"
                         print("[OTOPILOT] Ucak GUIDED modunda. 360* ARAMA DEVRİYESİ baslatildi!\n")
                 else:
                     if hedef_bulundu:
+                        log_err_x = hedef_cx - ekran_cx
+                        log_err_y = hedef_cy - ekran_cy
+                        self.anlik_hata_x, self.anlik_hata_y = log_err_x, log_err_y
                         print(f"[KALKIS] Guvenli tirmanis ({self.otopilot.irtifa_agl:.1f}m / 22m) - Hedef tespit edildi (%{hedef_conf*100:.0f})", end='\r')
                     else:
                         print(f"[KALKIS] Guvenli tirmanis suruyor ({self.otopilot.irtifa_agl:.1f}m / 22m)...", end='\r')
 
-            # --- DURUM B: STATIK TEST MODU ---
             elif self.durum == "STATIK_TEST":
                 if hedef_bulundu:
-                    hata_x = hedef_cx - ekran_cx
-                    hata_y = hedef_cy - ekran_cy
-                    self.anlik_hata_x = hata_x
-                    self.anlik_hata_y = hata_y
-                    print(f"[STATIK TEST] Hedef Tespit Edildi (%{hedef_conf*100:.0f}) | Sapma X:{hata_x:+4d} Y:{hata_y:+4d}", end='\r')
+                    log_err_x = hedef_cx - ekran_cx
+                    log_err_y = hedef_cy - ekran_cy
+                    self.anlik_hata_x, self.anlik_hata_y = log_err_x, log_err_y
+                    print(f"[STATIK TEST] Hedef (%{hedef_conf*100:.0f}) | Hata X:{log_err_x:+4d} Y:{log_err_y:+4d} | GT:{gt['gt_dist_m']:.1f}m", end='\r')
                 else:
-                    self.anlik_hata_x = 0
-                    self.anlik_hata_y = 0
+                    self.anlik_hata_x, self.anlik_hata_y = 0, 0
                     print("[STATIK TEST] Hedef araniyor (Kamera devrede)...", end='\r')
 
-            # --- DURUM C: PISTTE YER TAKSI TESTI ---
             elif self.durum == "YER_TAKSI":
                 if hedef_bulundu:
-                    hata_x = hedef_cx - ekran_cx
-                    hata_y = hedef_cy - ekran_cy
-                    self.anlik_hata_x = hata_x
-                    self.anlik_hata_y = hata_y
-                    norm_hata_x = hata_x / float(ekran_cx)
-                    rudder_delta = self.pid_rudder.update(norm_hata_x, simdiki_zaman)
+                    log_err_x = hedef_cx - ekran_cx
+                    log_err_y = hedef_cy - ekran_cy
+                    self.anlik_hata_x, self.anlik_hata_y = log_err_x, log_err_y
+                    log_norm_x = log_err_x / float(ekran_cx)
+                    rudder_delta = self.pid_rudder.update(log_norm_x, simdiki_zaman)
                     rudder_pwm = int(np.clip(1500 + rudder_delta, 1200, 1800))
                     self.otopilot.rc_override_gonder(
                         roll_pwm=1500, pitch_pwm=1500,
                         throttle_pwm=int(self.args.ground_pwm),
                         rudder_pwm=rudder_pwm
                     )
-                    print(f"[YER TAKSI] Hedef Takipte (Hata:{hata_x:+4d} -> Rudder:{rudder_pwm})", end='\r')
+                    print(f"[YER TAKSI] Hedef Takipte (Hata:{log_err_x:+4d} -> Rudder:{rudder_pwm})", end='\r')
                 else:
                     self.otopilot.rc_override_gonder(
                         roll_pwm=1500, pitch_pwm=1500,
@@ -482,56 +753,56 @@ class AlpagutAvciTakip:
                     )
                     print("[YER TAKSI] Duz taksi yapiliyor (Hedef araniyor)...", end='\r')
 
-            # --- DURUM D: HAVADA AKTIF HEDEF TAKIBI (IBVS) ---
             elif self.durum == "TAKIP":
                 if hedef_bulundu:
-                    hata_x = hedef_cx - ekran_cx
-                    hata_y = hedef_cy - ekran_cy
-                    self.anlik_hata_x = hata_x
-                    self.anlik_hata_y = hata_y
-                    norm_hata_x = hata_x / float(ekran_cx)
-                    norm_hata_y = hata_y / float(ekran_cy)
+                    log_err_x = hedef_cx - ekran_cx
+                    log_err_y = hedef_cy - ekran_cy
+                    self.anlik_hata_x, self.anlik_hata_y = log_err_x, log_err_y
 
-                    cmd_roll = self.pid_roll.update(norm_hata_x, simdiki_zaman)
-                    cmd_pitch = -self.pid_pitch.update(norm_hata_y, simdiki_zaman)
+                    eff_ex, eff_ey = self._hata_derotasyon(log_err_x, log_err_y)
+                    log_norm_x = eff_ex / float(ekran_cx)
+                    log_norm_y = eff_ey / float(ekran_cy)
+
+                    cmd_roll = self.pid_roll.update(log_norm_x, simdiki_zaman)
+                    cmd_pitch = -self.pid_pitch.update(log_norm_y, simdiki_zaman)
                     self.anlik_cmd_roll = cmd_roll
                     self.anlik_cmd_pitch = cmd_pitch
+                    log_cmd_thrust = float(self.args.cruise_thrust)
 
                     self.otopilot.attitude_gonder(
                         roll_rad=cmd_roll,
                         pitch_rad=cmd_pitch,
-                        thrust=float(self.args.cruise_thrust)
+                        thrust=log_cmd_thrust
                     )
-                    print(f"[TAKIP] Hata(X:{hata_x:+4d}, Y:{hata_y:+4d}) -> Roll:{math.degrees(cmd_roll):+5.1f}° Pitch:{math.degrees(cmd_pitch):+5.1f}° | Irtifa:{self.otopilot.irtifa_agl:.1f}m", end='\r')
-
+                    print(f"[TAKIP] Hata(X:{log_err_x:+4d}, Y:{log_err_y:+4d}) -> Roll:{math.degrees(cmd_roll):+5.1f}° Pitch:{math.degrees(cmd_pitch):+5.1f}° | GT:{gt['gt_dist_m']:.1f}m", end='\r')
                 else:
-                    # Bu karede hedef yok: Tahmini Takip veya Arama'ya gec
-                    if kayip_suresi <= self.tahmin_esigi:
-                        self.durum = "TAHMINI_TAKIP"
+                    if kayip_suresi <= self.komut_tutma_esigi:
+                        self.durum = "KOMUT_TUTMA"
+                        log_cmd_thrust = float(self.args.cruise_thrust)
                         self.otopilot.attitude_gonder(
                             roll_rad=self.anlik_cmd_roll,
                             pitch_rad=self.anlik_cmd_pitch,
-                            thrust=float(self.args.cruise_thrust)
+                            thrust=log_cmd_thrust
                         )
-                        print(f"[TAHMINI TAKIP] Hedef anlik kacirildi ({kayip_suresi:.2f}s). Yone devam ediliyor -> Roll:{math.degrees(self.anlik_cmd_roll):+5.1f}°", end='\r')
+                        print(f"[KOMUT TUTMA] Son komut korunuyor ({kayip_suresi:.2f}s) -> Roll:{math.degrees(self.anlik_cmd_roll):+5.1f}°", end='\r')
                     else:
                         self.durum = "ARAMA"
                         self.pid_roll.reset()
                         self.pid_pitch.reset()
                         self.son_hedef_kutu = None
 
-            # --- DURUM E: TAHMINI TAKIP (DEAD RECKONING) ---
-            elif self.durum == "TAHMINI_TAKIP":
+            elif self.durum == "KOMUT_TUTMA":
                 if hedef_bulundu:
                     self.durum = "TAKIP"
                     print(f"\n[HEDEF YAKALANDI] Hedef tekrar goruldu (%{hedef_conf*100:.0f})! Takibe devam ediliyor.")
-                elif kayip_suresi <= self.tahmin_esigi:
+                elif kayip_suresi <= self.komut_tutma_esigi:
+                    log_cmd_thrust = float(self.args.cruise_thrust)
                     self.otopilot.attitude_gonder(
                         roll_rad=self.anlik_cmd_roll,
                         pitch_rad=self.anlik_cmd_pitch,
-                        thrust=float(self.args.cruise_thrust)
+                        thrust=log_cmd_thrust
                     )
-                    print(f"[TAHMINI TAKIP] Korunan manevra -> Roll:{math.degrees(self.anlik_cmd_roll):+5.1f}° ({kayip_suresi:.2f}s)", end='\r')
+                    print(f"[KOMUT TUTMA] Korunan manevra -> Roll:{math.degrees(self.anlik_cmd_roll):+5.1f}° ({kayip_suresi:.2f}s)", end='\r')
                 else:
                     self.durum = "ARAMA"
                     self.pid_roll.reset()
@@ -539,31 +810,80 @@ class AlpagutAvciTakip:
                     self.son_hedef_kutu = None
                     print("\n[HEDEF KAYBEDILDI] 360* Aktif Arama Devriyesine donuluyor...")
 
-            # --- DURUM F: AKTIF ARAMA (360 DERECE DEVRİYE) ---
             elif self.durum == "ARAMA":
                 if hedef_bulundu:
                     self.durum = "TAKIP"
                     self.pid_roll.reset()
                     self.pid_pitch.reset()
-                    print(f"\n[HEDEF BULUNDU] Kukla tespit edildi (%{hedef_conf*100:.0f})! GUIDED IBVS Takip Devrede!")
+                    print(f"\n[HEDEF BULUNDU] Kukla tespit edildi (%{hedef_conf*100:.0f})! GUIDED Takip Devrede!")
                 else:
                     search_roll = math.radians(16.0)
                     search_pitch = math.radians(1.0)
                     self.anlik_cmd_roll = search_roll
                     self.anlik_cmd_pitch = search_pitch
+                    log_cmd_thrust = float(self.args.cruise_thrust)
                     self.otopilot.attitude_gonder(
                         roll_rad=search_roll,
                         pitch_rad=search_pitch,
-                        thrust=float(self.args.cruise_thrust)
+                        thrust=log_cmd_thrust
                     )
-                    print(f"[ARAMA] 360* Devriye Taraniyor (Kukla araniyor)... Roll:+16.0° | Irtifa:{self.otopilot.irtifa_agl:.1f}m | Hiz:{self.otopilot.hava_hizi:.1f}m/s", end='\r')
+                    print(f"[ARAMA] 360* Devriye Taraniyor... Roll:+16.0° | Alt:{self.otopilot.irtifa_agl:.1f}m | GT:{gt['gt_dist_m']:.1f}m", end='\r')
 
             # -------------------------------------------------------------
-            # ADIM 3: OSD & NISANGAH CIZIMI
+            # ADIM 3: LOG KAYDI (Bolum 2 a-d + Uctan Uca Gecikme)
             # -------------------------------------------------------------
-            self._ekran_ciz(frame, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, ekran_cx, ekran_cy)
+            total_loop_ms = (time.perf_counter() - loop_t0) * 1000.0
+            bbox_x1, bbox_y1, bbox_x2, bbox_y2 = hedef_kutu if hedef_kutu is not None else (-1, -1, -1, -1)
+            bbox_w = (bbox_x2 - bbox_x1) if hedef_kutu is not None else 0
+            bbox_h = (bbox_y2 - bbox_y1) if hedef_kutu is not None else 0
 
-            # Ekranda dogrudan goster (Boyutlandirilabilir pencere!)
+            self.loglayici.kaydet({
+                "timestamp": f"{simdiki_zaman:.6f}",
+                "elapsed_s": f"{simdiki_zaman - baslangic_t:.3f}",
+                "frame_id": frame_id,
+                "durum": self.durum,
+                "otopilot_mod": self.otopilot.aktif_mod,
+                "det_var": 1 if hedef_bulundu else 0,
+                "det_conf": f"{hedef_conf:.4f}",
+                "bbox_x1": bbox_x1, "bbox_y1": bbox_y1, "bbox_x2": bbox_x2, "bbox_y2": bbox_y2,
+                "det_cx": hedef_cx if hedef_cx is not None else -1,
+                "det_cy": hedef_cy if hedef_cy is not None else -1,
+                "bbox_w": bbox_w, "bbox_h": bbox_h,
+                "err_x": log_err_x, "err_y": log_err_y,
+                "norm_err_x": f"{log_norm_x:.4f}", "norm_err_y": f"{log_norm_y:.4f}",
+                "cmd_roll_deg": f"{math.degrees(self.anlik_cmd_roll):.2f}",
+                "cmd_pitch_deg": f"{math.degrees(self.anlik_cmd_pitch):.2f}",
+                "cmd_thrust": f"{log_cmd_thrust:.2f}",
+                "uav_lat": f"{self.otopilot.lat:.7f}", "uav_lon": f"{self.otopilot.lon:.7f}",
+                "uav_alt_agl": f"{self.otopilot.irtifa_agl:.2f}",
+                "uav_alt_asl": f"{self.otopilot.irtifa_asl:.2f}",
+                "uav_airspeed": f"{self.otopilot.hava_hizi:.2f}",
+                "uav_heading_deg": f"{self.otopilot.pusula:.1f}",
+                "uav_roll_deg": f"{self.otopilot.roll_deg:.2f}",
+                "uav_pitch_deg": f"{self.otopilot.pitch_deg:.2f}",
+                "uav_yaw_deg": f"{self.otopilot.yaw_deg:.2f}",
+                "gz_avci_x": f"{gt['avci_x']:.3f}" if not np.isnan(gt['avci_x']) else "",
+                "gz_avci_y": f"{gt['avci_y']:.3f}" if not np.isnan(gt['avci_y']) else "",
+                "gz_avci_z": f"{gt['avci_z']:.3f}" if not np.isnan(gt['avci_z']) else "",
+                "gz_kukla_x": f"{gt['kukla_x']:.3f}" if not np.isnan(gt['kukla_x']) else "",
+                "gz_kukla_y": f"{gt['kukla_y']:.3f}" if not np.isnan(gt['kukla_y']) else "",
+                "gz_kukla_z": f"{gt['kukla_z']:.3f}" if not np.isnan(gt['kukla_z']) else "",
+                "gt_dist_m": f"{gt['gt_dist_m']:.2f}" if not np.isnan(gt['gt_dist_m']) else "",
+                "gt_az_deg": f"{gt['gt_az_deg']:.2f}" if not np.isnan(gt['gt_az_deg']) else "",
+                "gt_el_deg": f"{gt['gt_el_deg']:.2f}" if not np.isnan(gt['gt_el_deg']) else "",
+                "gt_proj_u": f"{gt['gt_proj_u']:.1f}" if not np.isnan(gt['gt_proj_u']) else "",
+                "gt_proj_v": f"{gt['gt_proj_v']:.1f}" if not np.isnan(gt['gt_proj_v']) else "",
+                "gt_in_fov": gt["gt_in_fov"],
+                "est_dist_m": f"{est_dist_m:.2f}" if not np.isnan(est_dist_m) else "",
+                "frame_age_ms": f"{frame_age_ms:.2f}",
+                "infer_ms": f"{infer_ms:.2f}",
+                "total_loop_ms": f"{total_loop_ms:.2f}"
+            })
+
+            # -------------------------------------------------------------
+            # ADIM 4: OSD & NISANGAH CIZIMI
+            # -------------------------------------------------------------
+            self._ekran_ciz(frame, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, ekran_cx, ekran_cy, gt["gt_dist_m"], infer_ms)
             cv2.imshow(self.pencere_adi, frame)
 
             tus = cv2.waitKey(1) & 0xFF
@@ -574,31 +894,35 @@ class AlpagutAvciTakip:
 
         self.kapat()
 
-    def _ekran_ciz(self, frame, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, ekran_cx, ekran_cy):
-        # Merkez Nisangahi
+    def _ekran_ciz(self, frame, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, ekran_cx, ekran_cy, gt_dist_m=np.nan, infer_ms=0.0):
+        # Merkez Nisangahi ve TEKNOFEST Hedef Vurus Alani (%50x%50)
+        h, w, _ = frame.shape
+        vx1, vy1 = int(w * 0.25), int(h * 0.25)
+        vx2, vy2 = int(w * 0.75), int(h * 0.75)
+        cv2.rectangle(frame, (vx1, vy1), (vx2, vy2), (80, 140, 80), 1)
         cv2.circle(frame, (ekran_cx, ekran_cy), 8, (0, 255, 0), 2)
         cv2.line(frame, (ekran_cx - 20, ekran_cy), (ekran_cx + 20, ekran_cy), (0, 255, 0), 1)
         cv2.line(frame, (ekran_cx, ekran_cy - 20), (ekran_cx, ekran_cy + 20), (0, 255, 0), 1)
 
         # Hedef Kutusu
-        cizilecek_kutu = hedef_kutu if hedef_kutu is not None else (self.son_hedef_kutu if self.durum == "TAHMINI_TAKIP" else None)
-        cizilecek_cx = hedef_cx if hedef_cx is not None else (self.son_hedef_cx if self.durum == "TAHMINI_TAKIP" else None)
-        cizilecek_cy = hedef_cy if hedef_cy is not None else (self.son_hedef_cy if self.durum == "TAHMINI_TAKIP" else None)
+        cizilecek_kutu = hedef_kutu if hedef_kutu is not None else (self.son_hedef_kutu if self.durum == "KOMUT_TUTMA" else None)
+        cizilecek_cx = hedef_cx if hedef_cx is not None else (self.son_hedef_cx if self.durum == "KOMUT_TUTMA" else None)
+        cizilecek_cy = hedef_cy if hedef_cy is not None else (self.son_hedef_cy if self.durum == "KOMUT_TUTMA" else None)
 
         if cizilecek_kutu is not None and cizilecek_cx is not None:
             x1, y1, x2, y2 = cizilecek_kutu
-            kutu_renk = (0, 0, 255) if self.durum == "TAKIP" else (0, 255, 255)
+            kutu_renk = (0, 0, 255) if self.durum != "KOMUT_TUTMA" else (0, 255, 255)
             cv2.rectangle(frame, (x1, y1), (x2, y2), kutu_renk, 2)
             cv2.circle(frame, (cizilecek_cx, cizilecek_cy), 5, kutu_renk, -1)
             cv2.line(frame, (ekran_cx, ekran_cy), (cizilecek_cx, cizilecek_cy), (255, 0, 0), 2)
 
-            etiket = f"HEDEF %{hedef_conf*100:.0f}" if self.durum in ["TAKIP", "KALKIS", "STATIK_TEST", "YER_TAKSI"] else "TAHMINI HEDEF"
+            etiket = f"HEDEF %{hedef_conf*100:.0f}" if self.durum != "KOMUT_TUTMA" else "KOMUT TUTMA"
             cv2.putText(frame, etiket, (x1, max(20, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, kutu_renk, 2)
 
         # Sol Ust Bilgi Paneli (OSD)
         if self.durum == "TAKIP":
             renk = (0, 255, 0)
-        elif self.durum in ["TAHMINI_TAKIP", "STATIK_TEST"]:
+        elif self.durum in ["KOMUT_TUTMA", "STATIK_TEST"]:
             renk = (0, 255, 255)
         elif self.durum == "KALKIS":
             renk = (255, 100, 0)
@@ -607,13 +931,14 @@ class AlpagutAvciTakip:
         else:
             renk = (0, 165, 255)
 
-        cv2.rectangle(frame, (10, 10), (370, 185), (0, 0, 0), -1)
+        cv2.rectangle(frame, (10, 10), (410, 205), (0, 0, 0), -1)
         cv2.putText(frame, f"MOD: {self.durum}", (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.7, renk, 2)
-        cv2.putText(frame, f"Otopilot: {self.otopilot.aktif_mod}", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        cv2.putText(frame, f"Otopilot: {self.otopilot.aktif_mod} | Gecikme: {infer_ms:.1f}ms", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         cv2.putText(frame, f"Irtifa (AGL): {self.otopilot.irtifa_agl:.1f}m | Hiz: {self.otopilot.hava_hizi:.1f}m/s", (20, 85), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        cv2.putText(frame, f"Pusula: {int(self.otopilot.pusula)} deg", (20, 110), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        gt_str = f"{gt_dist_m:.1f}m" if not np.isnan(gt_dist_m) else "---"
+        cv2.putText(frame, f"Pusula: {int(self.otopilot.pusula)}* | GT Mesafe: {gt_str}", (20, 110), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
 
-        if self.durum in ["TAKIP", "TAHMINI_TAKIP"]:
+        if self.durum in ["TAKIP", "KOMUT_TUTMA"]:
             cv2.putText(frame, f"Piksel Hata: ({self.anlik_hata_x:+4d}, {self.anlik_hata_y:+4d})", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
             cv2.putText(frame, f"Emir: Roll {math.degrees(self.anlik_cmd_roll):+5.1f}* | Pitch {math.degrees(self.anlik_cmd_pitch):+5.1f}*", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, renk, 1)
         elif self.durum == "STATIK_TEST":
@@ -631,27 +956,36 @@ class AlpagutAvciTakip:
             cv2.putText(frame, "Piksel Hata: 360* GOKYUZU TARANIYOR", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 180, 180), 1)
             cv2.putText(frame, f"Arama Devriyesi: Roll {math.degrees(self.anlik_cmd_roll):+5.1f}*", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 165, 255), 1)
 
+        cv2.putText(frame, f"KAYIT: {self.args.senaryo} ({self.loglayici.satir_sayisi} kare)", (20, 185), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 220, 160), 1)
+
     def kapat(self):
         print("\n[KAPATILIYOR] Sistem guvenle sonlandiriliyor...")
         if self.args.ground_test:
             self.otopilot.rc_override_gonder(roll_pwm=1500, pitch_pwm=1500, throttle_pwm=1000, rudder_pwm=1500)
+        self.loglayici.kapat()
         cv2.destroyAllWindows()
         print("[KAPATILDI] Sonlandirildi.")
 
 
 # ==============================================================================
-# 5. ARGUMANLAR VE BASLANGIC
+# 6. ARGUMANLAR VE BASLANGIC
 # ==============================================================================
 def main():
-    parser = argparse.ArgumentParser(description="Alpagut Avci Otonom IBVS Hedef Takip Sistemi")
+    parser = argparse.ArgumentParser(description="Alpagut Avci Otonom Hedef Takip ve Loglama Sistemi")
     parser.add_argument('--connection', type=str, default='udp:127.0.0.1:14551', help='PyMAVLink portu')
     parser.add_argument('--camera-topic', type=str, default='/camera', help='Gazebo kamera topic')
     parser.add_argument('--model', type=str, default='best.pt', help='YOLOv8 model dosyasi')
     parser.add_argument('--conf', type=float, default=0.10, help='YOLO guven esigi')
-    parser.add_argument('--imgsz', type=int, default=640, help='YOLO cikarim boyutu (Varsayilan: 640 hizli akis icin)')
+    parser.add_argument('--imgsz', type=int, default=640, help='YOLO cikarim boyutu')
     parser.add_argument('--target-alt', type=float, default=40.0, help='Kalkis irtifasi (metre AGL)')
     parser.add_argument('--cruise-thrust', type=float, default=0.60, help='Seyir gazi (0.0 - 1.0)')
     parser.add_argument('--ground-pwm', type=int, default=1650, help='Yer taksi gazi PWM')
+
+    # Senaryo ve Loglama Meta Parametreleri
+    parser.add_argument('--senaryo', type=str, default='hipodrom', help='Ucus senaryosu adi (hipodrom, kacis, rastgele, statik)')
+    parser.add_argument('--ruzgar', type=str, default='yok', help='Ruzgar profili etiketi (or: yok, hafif_5ms)')
+    parser.add_argument('--derotate', action='store_true', help='Yatis acisina gore piksel hatasi derotasyonunu aktif eder')
+    parser.add_argument('--oracle', action='store_true', help='Kahin baz yontem: YOLO yerine Gazebo GT izdusumunu kullanir')
 
     # Pencere Boyutlandirma
     parser.add_argument('--win-w', type=int, default=800, help='Kamera pencere genisligi (piksel)')
