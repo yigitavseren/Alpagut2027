@@ -26,6 +26,7 @@ import argparse
 from datetime import datetime
 import numpy as np
 import cv2
+import torch
 from ultralytics import YOLO
 from pymavlink import mavutil
 
@@ -555,9 +556,13 @@ class AlpagutAvciTakip:
         self.loglayici = UcusLoglayici(args)
 
         if not self.args.oracle:
+            if not torch.cuda.is_available():
+                torch.set_num_threads(4)
             print(f"[YOLO] Model yukleniyor: {self.args.model} ...")
             self.model = YOLO(self.args.model)
-            print("[YOLO] Model hazir.")
+            # Ilk kare JIT gecikmesini (7s sicramayi) onlemek icin on isinma
+            self.model(np.zeros((720, 1280, 3), dtype=np.uint8), imgsz=self.args.imgsz, conf=self.args.conf, verbose=False)
+            print("[YOLO] Model hazir ve isindi.")
         else:
             self.model = None
             print("[ORACLE MODU] Kahin baz yontem aktif (Gazebo GT hedef izdusumu kullaniliyor).")
