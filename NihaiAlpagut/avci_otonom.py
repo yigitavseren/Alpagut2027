@@ -625,16 +625,19 @@ class AlpagutAvciTakip:
 
         baslangic_t = time.time()
         frame_id = 0
+        son_islenen_kare_zamani = None
 
         while self.calisiyor:
-            loop_t0 = time.perf_counter()
             self.otopilot.telemetri_guncelle()
 
             frame, kare_zamani = self.kamera.kare_al()
-            if frame is None:
-                time.sleep(0.01)
+            if frame is None or kare_zamani == son_islenen_kare_zamani:
+                cv2.waitKey(1)
+                time.sleep(0.005)
                 continue
 
+            son_islenen_kare_zamani = kare_zamani
+            loop_t0 = time.perf_counter()
             frame_id += 1
             h, w, _ = frame.shape
             ekran_cx, ekran_cy = w // 2, h // 2
