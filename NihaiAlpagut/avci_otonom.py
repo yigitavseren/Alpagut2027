@@ -29,6 +29,12 @@ import cv2
 import torch
 from ultralytics import YOLO
 from pymavlink import mavutil
+from gudum_kontrol import (
+    YerelKoordinatDonusturucu,
+    HedefKalmanKestirici,
+    OrantiliSeyruseferGudum,
+    IkinciUcakMavlinkAlici,
+)
 
 # Gazebo Transport Baglantisi
 try:
@@ -155,6 +161,10 @@ class OtopilotYonetici:
         self.yaw_deg = 0.0
         self.lat = 0.0
         self.lon = 0.0
+        self.vx_east = 0.0
+        self.vy_north = 0.0
+        self.vz_up = 0.0
+        self.son_ayarlanan_hiz = None
         self.aktif_mod = "BILINMIYOR"
 
     def baglan(self):
@@ -204,6 +214,9 @@ class OtopilotYonetici:
                 self.irtifa_agl = max(0.0, msg.relative_alt / 1000.0)
                 self.lat = msg.lat / 1e7
                 self.lon = msg.lon / 1e7
+                self.vy_north = msg.vx / 100.0
+                self.vx_east = msg.vy / 100.0
+                self.vz_up = -msg.vz / 100.0
             elif msg_type == 'ATTITUDE':
                 self.roll_deg = math.degrees(msg.roll)
                 self.pitch_deg = math.degrees(msg.pitch)
@@ -301,6 +314,48 @@ class OtopilotYonetici:
             int(throttle_pwm),
             int(rudder_pwm),
             0, 0, 0, 0
+        )
+
+    def guided_waypoint_gonder(self, lat, lon, alt_agl):
+        """ArduPlane GUIDED modda dinamik hedef noktaya (GOTO) yonlendirir"""
+        if self.master is None or lat == 0.0 or lon == 0.0 or alt_agl < 5.0:
+            return
+        self.master.mav.mission_item_send(
+            self.master.target_system,
+            self.master.target_component,
+            0,
+            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+            mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
+            2, 0, 0, 0, 0, 0,
+            float(lat), float(lon), float(alt_agl)
+        )
+
+    def hiz_ayarla(self, hiz_ms):
+        """ArduPlane seyir hava hizini uyarlamali olarak ayarlar"""
+        if self.master is None:
+            return
+        if self.son_ayarlanan_hiz is not None and abs(self.son_ayarlanan_hiz - hiz_ms) < 0.7:
+            return
+        self.master.mav.command_long_send(
+            self.master.target_system,
+            self.master.target_component,
+            mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
+            0,
+            0, float(hiz_ms), -1, 0, 0, 0, 0
+        )
+        self.son_ayarlanan_hiz = float(hiz_ms)
+
+    def guvenli_guided_parametreleri(self):
+        """Konum gudumu sirasinda kararli yatis ve L1 donus parametrelerini ayarlar"""
+        if self.master is None:
+            return
+        self.master.mav.param_set_send(
+            self.master.target_system, self.master.target_component,
+            b'LIM_ROLL_CD', 4500, mavutil.mavlink.MAV_PARAM_TYPE_INT32
+        )
+        self.master.mav.param_set_send(
+            self.master.target_system, self.master.target_component,
+            b'NAVL1_PERIOD', 12.0, mavutil.mavlink.MAV_PARAM_TYPE_REAL32
         )
 
 
@@ -484,6 +539,10 @@ class UcusLoglayici:
 
         meta = {
             "senaryo": args.senaryo,
+            "gudum": args.gudum,
+            "hedef_kaynak": args.hedef_kaynak,
+            "hedef_hz": args.hedef_hz,
+            "no_yolo": bool(args.no_yolo),
             "ruzgar_profili": args.ruzgar,
             "commit": git_commit_al(),
             "baslangic_zamani": datetime.now().isoformat(),
@@ -555,7 +614,7 @@ class AlpagutAvciTakip:
         self.gt_pose = GazeboPoseAlici()
         self.loglayici = UcusLoglayici(args)
 
-        if not self.args.oracle:
+        if not self.args.oracle and not self.args.no_yolo:
             if not torch.cuda.is_available():
                 torch.set_num_threads(4)
             print(f"[YOLO] Model yukleniyor: {self.args.model} ...")
@@ -563,9 +622,26 @@ class AlpagutAvciTakip:
             # Ilk kare JIT gecikmesini (7s sicramayi) onlemek icin on isinma
             self.model(np.zeros((720, 1280, 3), dtype=np.uint8), imgsz=self.args.imgsz, conf=self.args.conf, verbose=False)
             print("[YOLO] Model hazir ve isindi.")
-        else:
+        elif self.args.oracle:
             self.model = None
             print("[ORACLE MODU] Kahin baz yontem aktif (Gazebo GT hedef izdusumu kullaniliyor).")
+        else:
+            self.model = None
+            print("[HIZLI MOD] --no-yolo aktif: Sadece 3B Konum + Kalman/PN gudumu calisacak (20 Hz).")
+
+        # Konum Tabanli Gudum Bilesenleri (Normal Takip & Hibrit)
+        self.kalman = HedefKalmanKestirici()
+        self.pn_gudum = OrantiliSeyruseferGudum(ideal_mesafe_m=self.args.ideal_mesafe)
+        self.donusturucu = None
+        self.hedef_mavlink = (
+            IkinciUcakMavlinkAlici(self.args.hedef_port)
+            if self.args.hedef_kaynak == "mavlink"
+            else None
+        )
+        self.son_wp_zamani = 0.0
+        self.son_hedef_olcum_zamani = 0.0
+        self.son_kalman_tahmin_zamani = None
+        self.son_gudum_ozet = None
 
         # Durum Yonetimi
         self.durum = "BASLANGIC"
@@ -594,9 +670,79 @@ class AlpagutAvciTakip:
         ey_w = hata_x * math.sin(phi) + hata_y * math.cos(phi)
         return ex_w, ey_w
 
+    def _konum_gudumu_calistir(self, simdiki_zaman, gt):
+        """
+        Normal Takip (3B Konum + Dogrusal Kalman Filtresi + Orantili Seyrusefer) calistirir.
+        Avci ve hedef konumlarini yerel ENU duzleminde birlestirip ArduPlane GUIDED moda waypoint yollar.
+        """
+        if self.otopilot.lat == 0.0 or self.otopilot.lon == 0.0:
+            return None
+
+        if self.donusturucu is None:
+            ref_e = float(gt["avci_x"]) if not np.isnan(gt["avci_x"]) else 0.0
+            ref_n = float(gt["avci_y"]) if not np.isnan(gt["avci_y"]) else 0.0
+            self.donusturucu = YerelKoordinatDonusturucu(
+                ref_lat=self.otopilot.lat,
+                ref_lon=self.otopilot.lon,
+                ref_east_m=ref_e,
+                ref_north_m=ref_n
+            )
+
+        # Kalman tahmin adimi
+        if self.son_kalman_tahmin_zamani is not None:
+            dt_kf = simdiki_zaman - self.son_kalman_tahmin_zamani
+            self.kalman.predict(dt_kf)
+        self.son_kalman_tahmin_zamani = simdiki_zaman
+
+        # Avci ve hedef konum/hiz kaynaklarini oku
+        avci_vel = np.array([self.otopilot.vx_east, self.otopilot.vy_north, self.otopilot.vz_up], dtype=np.float64)
+        hedef_olcum_pos = None
+        hedef_olcum_vel = None
+
+        if self.args.hedef_kaynak == "mavlink" and self.hedef_mavlink is not None:
+            self.hedef_mavlink.guncelle()
+            if self.hedef_mavlink.lat is not None and self.hedef_mavlink.lat != 0.0:
+                ax, ay = self.donusturucu.latlon_to_enu(self.otopilot.lat, self.otopilot.lon)
+                avci_pos = np.array([ax, ay, self.otopilot.irtifa_agl], dtype=np.float64)
+                tx, ty = self.donusturucu.latlon_to_enu(self.hedef_mavlink.lat, self.hedef_mavlink.lon)
+                hedef_olcum_pos = np.array([tx, ty, self.hedef_mavlink.alt_agl], dtype=np.float64)
+                hedef_olcum_vel = np.array([
+                    self.hedef_mavlink.vx_east,
+                    self.hedef_mavlink.vy_north,
+                    self.hedef_mavlink.vz_up
+                ], dtype=np.float64)
+            else:
+                return None
+        else:
+            if np.isnan(gt["avci_x"]) or np.isnan(gt["kukla_x"]):
+                return None
+            avci_pos = np.array([gt["avci_x"], gt["avci_y"], max(0.0, gt["avci_z"])], dtype=np.float64)
+            hedef_olcum_pos = np.array([gt["kukla_x"], gt["kukla_y"], max(0.0, gt["kukla_z"])], dtype=np.float64)
+
+        # Olcum guncelleme hiz siniri (orn: 1.0 Hz gercekci yarisma telemetrisi)
+        olcum_periyodu = 1.0 / max(0.2, self.args.hedef_hz)
+        if (simdiki_zaman - self.son_hedef_olcum_zamani) >= olcum_periyodu or not self.kalman.baslatildi:
+            self.kalman.update(hedef_olcum_pos, hedef_olcum_vel, t_now=simdiki_zaman)
+            self.son_hedef_olcum_zamani = simdiki_zaman
+
+        kf_state = self.kalman.state
+        gudum = self.pn_gudum.hesapla(avci_pos, avci_vel, kf_state[0:3], kf_state[3:6])
+        self.son_gudum_ozet = gudum
+
+        # ArduPlane GUIDED moda waypoint + hiz emri (2 Hz kararli guncelleme)
+        if (simdiki_zaman - self.son_wp_zamani) >= 0.45:
+            wp_lat, wp_lon = self.donusturucu.enu_to_latlon(gudum["wp_east"], gudum["wp_north"])
+            self.otopilot.guided_waypoint_gonder(wp_lat, wp_lon, gudum["wp_alt"])
+            self.otopilot.hiz_ayarla(gudum["onerilen_hiz"])
+            self.son_wp_zamani = simdiki_zaman
+
+        return gudum
+
     def baslat(self):
         self.otopilot.baglan()
         self.gt_pose.baslat()
+        if self.hedef_mavlink is not None:
+            self.hedef_mavlink.baglan()
 
         if not self.kamera.baslat():
             print("[HATA] Kamera baslatilamadi, cikiliyor.")
@@ -618,7 +764,7 @@ class AlpagutAvciTakip:
 
         print("=" * 68)
         print("  ALPAGUT AVCI OTONOM TAKIP & LOGLAMA SISTEMI CANLI AKISTA")
-        print(f"  Senaryo: {self.args.senaryo} | Derotasyon: {self.args.derotate} | Oracle: {self.args.oracle}")
+        print(f"  Gudum: {self.args.gudum} | Senaryo: {self.args.senaryo} | Kaynak: {self.args.hedef_kaynak} ({self.args.hedef_hz} Hz)")
         print("  Cikis icin OpenCV penceresinde ESC veya Q tusuna basin.")
         print("=" * 68)
 
@@ -671,7 +817,7 @@ class AlpagutAvciTakip:
                     hedef_kutu = (hedef_cx - kutu_r, hedef_cy - kutu_r // 2, hedef_cx + kutu_r, hedef_cy + kutu_r // 2)
                     hedef_conf = 1.0
                     hedef_bulundu = True
-            else:
+            elif self.model is not None:
                 results = self.model(frame, imgsz=self.args.imgsz, conf=self.args.conf, verbose=False)
                 # En yuksek guven skorlu kutuyu sec
                 best_conf = -1.0
@@ -714,7 +860,15 @@ class AlpagutAvciTakip:
                 if self.otopilot.irtifa_agl >= 22.0:
                     print(f"\n[KALKIS TAMAMLANDI] Guvenli irtifaya ulasildi ({self.otopilot.irtifa_agl:.1f}m)!")
                     self.otopilot.mod_degistir('GUIDED')
-                    if hedef_bulundu or (kayip_suresi <= self.komut_tutma_esigi):
+                    if self.args.gudum == "konum_takip":
+                        self.otopilot.guvenli_guided_parametreleri()
+                        self.durum = "TAKIP_KONUM"
+                        print("[OTOPILOT] NORMAL TAKIP (Kalman + Orantili Seyrusefer) devrede!\n")
+                    elif self.args.gudum == "hibrit":
+                        self.otopilot.guvenli_guided_parametreleri()
+                        self.durum = "TAKIP" if hedef_bulundu else "TAKIP_KONUM"
+                        print(f"[OTOPILOT] HIBRIT GUDUM baslatildi ({self.durum})!\n")
+                    elif hedef_bulundu or (kayip_suresi <= self.komut_tutma_esigi):
                         self.durum = "TAKIP"
                         print("[OTOPILOT] Hedefe kilitlenildi! GUIDED Takip devrede.\n")
                     else:
@@ -728,6 +882,30 @@ class AlpagutAvciTakip:
                         print(f"[KALKIS] Guvenli tirmanis ({self.otopilot.irtifa_agl:.1f}m / 22m) - Hedef tespit edildi (%{hedef_conf*100:.0f})", end='\r')
                     else:
                         print(f"[KALKIS] Guvenli tirmanis suruyor ({self.otopilot.irtifa_agl:.1f}m / 22m)...", end='\r')
+
+            elif self.durum == "TAKIP_KONUM":
+                # Hibrit modda hedef kamerayla yakindan yakalanirsa ince kamera PID takibine gec
+                yakin_kilit = (np.isnan(gt["gt_dist_m"]) or gt["gt_dist_m"] <= 65.0)
+                if self.args.gudum == "hibrit" and hedef_bulundu and yakin_kilit:
+                    self.durum = "TAKIP"
+                    self.pid_roll.reset()
+                    self.pid_pitch.reset()
+                    print(f"\n[HIBRIT -> KAMERA] Hedef menzilde ve kamerada (%{hedef_conf*100:.0f})! Ince PID takibe gecildi.")
+                else:
+                    gudum = self._konum_gudumu_calistir(simdiki_zaman, gt)
+                    # Eger kamera da goruyorsa (veya GT FOV icindeyse) piksel hatasini logla
+                    if hedef_bulundu:
+                        log_err_x = hedef_cx - ekran_cx
+                        log_err_y = hedef_cy - ekran_cy
+                        self.anlik_hata_x, self.anlik_hata_y = log_err_x, log_err_y
+                    elif gt["gt_in_fov"] == 1 and not np.isnan(gt["gt_proj_u"]):
+                        log_err_x = int(round(gt["gt_proj_u"] - ekran_cx))
+                        log_err_y = int(round(gt["gt_proj_v"] - ekran_cy))
+                        self.anlik_hata_x, self.anlik_hata_y = log_err_x, log_err_y
+                    if gudum is not None:
+                        print(f"[KONUM TAKIP] Mesafe:{gudum['mesafe_3d']:5.1f}m | Lead:{gudum['t_lead']:.2f}s | HizEmir:{gudum['onerilen_hiz']:.1f}m/s | Alt:{self.otopilot.irtifa_agl:.1f}m", end='\r')
+                    else:
+                        print(f"[KONUM TAKIP] Hedef konum verisi bekleniyor... Alt:{self.otopilot.irtifa_agl:.1f}m", end='\r')
 
             elif self.durum == "STATIK_TEST":
                 if hedef_bulundu:
@@ -794,10 +972,16 @@ class AlpagutAvciTakip:
                         )
                         print(f"[KOMUT TUTMA] Son komut korunuyor ({kayip_suresi:.2f}s) -> Roll:{math.degrees(self.anlik_cmd_roll):+5.1f}°", end='\r')
                     else:
-                        self.durum = "ARAMA"
-                        self.pid_roll.reset()
-                        self.pid_pitch.reset()
-                        self.son_hedef_kutu = None
+                        if self.args.gudum == "hibrit":
+                            self.durum = "TAKIP_KONUM"
+                            self.pid_roll.reset()
+                            self.pid_pitch.reset()
+                            print("\n[HIBRIT -> KONUM] Hedef kameradan cikti, Kalman + PN yaklasma moduna gecildi.")
+                        else:
+                            self.durum = "ARAMA"
+                            self.pid_roll.reset()
+                            self.pid_pitch.reset()
+                            self.son_hedef_kutu = None
 
             elif self.durum == "KOMUT_TUTMA":
                 if hedef_bulundu:
@@ -812,11 +996,17 @@ class AlpagutAvciTakip:
                     )
                     print(f"[KOMUT TUTMA] Korunan manevra -> Roll:{math.degrees(self.anlik_cmd_roll):+5.1f}° ({kayip_suresi:.2f}s)", end='\r')
                 else:
-                    self.durum = "ARAMA"
-                    self.pid_roll.reset()
-                    self.pid_pitch.reset()
-                    self.son_hedef_kutu = None
-                    print("\n[HEDEF KAYBEDILDI] 360* Aktif Arama Devriyesine donuluyor...")
+                    if self.args.gudum == "hibrit":
+                        self.durum = "TAKIP_KONUM"
+                        self.pid_roll.reset()
+                        self.pid_pitch.reset()
+                        print("\n[HIBRIT -> KONUM] Komut tutma bitti, Kalman + PN konum takibine donuldu.")
+                    else:
+                        self.durum = "ARAMA"
+                        self.pid_roll.reset()
+                        self.pid_pitch.reset()
+                        self.son_hedef_kutu = None
+                        print("\n[HEDEF KAYBEDILDI] 360* Aktif Arama Devriyesine donuluyor...")
 
             elif self.durum == "ARAMA":
                 if hedef_bulundu:
@@ -891,7 +1081,7 @@ class AlpagutAvciTakip:
             # -------------------------------------------------------------
             # ADIM 4: OSD & NISANGAH CIZIMI
             # -------------------------------------------------------------
-            self._ekran_ciz(frame, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, ekran_cx, ekran_cy, gt["gt_dist_m"], infer_ms)
+            self._ekran_ciz(frame, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, ekran_cx, ekran_cy, gt, infer_ms)
             cv2.imshow(self.pencere_adi, frame)
 
             tus = cv2.waitKey(1) & 0xFF
@@ -902,7 +1092,18 @@ class AlpagutAvciTakip:
 
         self.kapat()
 
-    def _ekran_ciz(self, frame, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, ekran_cx, ekran_cy, gt_dist_m=np.nan, infer_ms=0.0):
+    def _ekran_ciz(self, frame, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, ekran_cx, ekran_cy, gt_or_dist=np.nan, infer_ms=0.0):
+        # Geriye uyumluluk: float mesafe veya gt dict kabul et
+        if isinstance(gt_or_dist, dict):
+            gt_dist_m = gt_or_dist.get("gt_dist_m", np.nan)
+            gt_in_fov = gt_or_dist.get("gt_in_fov", 0)
+            gt_u = gt_or_dist.get("gt_proj_u", np.nan)
+            gt_v = gt_or_dist.get("gt_proj_v", np.nan)
+        else:
+            gt_dist_m = gt_or_dist
+            gt_in_fov = 0
+            gt_u = gt_v = np.nan
+
         # Merkez Nisangahi ve TEKNOFEST Hedef Vurus Alani (%50x%50)
         h, w, _ = frame.shape
         vx1, vy1 = int(w * 0.25), int(h * 0.25)
@@ -911,6 +1112,12 @@ class AlpagutAvciTakip:
         cv2.circle(frame, (ekran_cx, ekran_cy), 8, (0, 255, 0), 2)
         cv2.line(frame, (ekran_cx - 20, ekran_cy), (ekran_cx + 20, ekran_cy), (0, 255, 0), 1)
         cv2.line(frame, (ekran_cx, ekran_cy - 20), (ekran_cx, ekran_cy + 20), (0, 255, 0), 1)
+
+        # YOLO tespit etmediginde bile Gazebo GT konumunu ince marker olarak goster
+        if hedef_kutu is None and gt_in_fov == 1 and not np.isnan(gt_u) and not np.isnan(gt_v):
+            gu, gv = int(round(gt_u)), int(round(gt_v))
+            cv2.drawMarker(frame, (gu, gv), (0, 220, 0), cv2.MARKER_DIAMOND, 14, 2)
+            cv2.putText(frame, "GT", (gu + 10, gv - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 220, 0), 1)
 
         # Hedef Kutusu
         cizilecek_kutu = hedef_kutu if hedef_kutu is not None else (self.son_hedef_kutu if self.durum == "KOMUT_TUTMA" else None)
@@ -928,7 +1135,7 @@ class AlpagutAvciTakip:
             cv2.putText(frame, etiket, (x1, max(20, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, kutu_renk, 2)
 
         # Sol Ust Bilgi Paneli (OSD)
-        if self.durum == "TAKIP":
+        if self.durum in ["TAKIP", "TAKIP_KONUM"]:
             renk = (0, 255, 0)
         elif self.durum in ["KOMUT_TUTMA", "STATIK_TEST"]:
             renk = (0, 255, 255)
@@ -939,14 +1146,22 @@ class AlpagutAvciTakip:
         else:
             renk = (0, 165, 255)
 
-        cv2.rectangle(frame, (10, 10), (410, 205), (0, 0, 0), -1)
+        cv2.rectangle(frame, (10, 10), (430, 205), (0, 0, 0), -1)
         cv2.putText(frame, f"MOD: {self.durum}", (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.7, renk, 2)
         cv2.putText(frame, f"Otopilot: {self.otopilot.aktif_mod} | Gecikme: {infer_ms:.1f}ms", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         cv2.putText(frame, f"Irtifa (AGL): {self.otopilot.irtifa_agl:.1f}m | Hiz: {self.otopilot.hava_hizi:.1f}m/s", (20, 85), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         gt_str = f"{gt_dist_m:.1f}m" if not np.isnan(gt_dist_m) else "---"
         cv2.putText(frame, f"Pusula: {int(self.otopilot.pusula)}* | GT Mesafe: {gt_str}", (20, 110), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
 
-        if self.durum in ["TAKIP", "KOMUT_TUTMA"]:
+        if self.durum == "TAKIP_KONUM":
+            go = self.son_gudum_ozet
+            if go is not None:
+                cv2.putText(frame, f"Kalman+PN | Lead: {go['t_lead']:.2f}s | LOS: {go['omega_los_deg_s']:+.1f}*/s", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+                cv2.putText(frame, f"Emir Hiz: {go['onerilen_hiz']:.1f}m/s | Hedef Alt: {go['wp_alt']:.1f}m", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, renk, 1)
+            else:
+                cv2.putText(frame, "Kalman Kestirici Hedef Bekliyor...", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 180, 180), 1)
+                cv2.putText(frame, "GUIDED Konum Gudumu", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, renk, 1)
+        elif self.durum in ["TAKIP", "KOMUT_TUTMA"]:
             cv2.putText(frame, f"Piksel Hata: ({self.anlik_hata_x:+4d}, {self.anlik_hata_y:+4d})", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
             cv2.putText(frame, f"Emir: Roll {math.degrees(self.anlik_cmd_roll):+5.1f}* | Pitch {math.degrees(self.anlik_cmd_pitch):+5.1f}*", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, renk, 1)
         elif self.durum == "STATIK_TEST":
@@ -988,6 +1203,22 @@ def main():
     parser.add_argument('--target-alt', type=float, default=40.0, help='Kalkis irtifasi (metre AGL)')
     parser.add_argument('--cruise-thrust', type=float, default=0.60, help='Seyir gazi (0.0 - 1.0)')
     parser.add_argument('--ground-pwm', type=int, default=1650, help='Yer taksi gazi PWM')
+
+    # Gudum Mimarisi ve Hedef Kaynagi
+    parser.add_argument('--gudum', type=str, default='konum_takip',
+                        choices=['konum_takip', 'goruntu_pid', 'hibrit'],
+                        help="Gudum stratejisi: 'konum_takip' (Varsayilan: Kalman+PN Normal Takip), 'goruntu_pid', 'hibrit'")
+    parser.add_argument('--hedef-kaynak', type=str, default='gazebo',
+                        choices=['gazebo', 'mavlink'],
+                        help="Konum takibinde hedef veri kaynagi: 'gazebo' (kukla) veya 'mavlink' (2. SITL)")
+    parser.add_argument('--hedef-port', type=str, default='udp:127.0.0.1:14561',
+                        help='2. ucak MAVLink portu (--hedef-kaynak mavlink icin)')
+    parser.add_argument('--hedef-hz', type=float, default=1.0,
+                        help='Konum guncelleme frekansi Hz (Varsayilan: 1.0 Hz gercekci yarisma telemetrisi)')
+    parser.add_argument('--ideal-mesafe', type=float, default=35.0,
+                        help='Konum takibinde hedeflenen kuyruk takip mesafesi (metre)')
+    parser.add_argument('--no-yolo', action='store_true',
+                        help='YOLOv8 cikarimini kapatir (konum_takip modunda 20 Hz tam hizli ucus icin)')
 
     # Senaryo ve Loglama Meta Parametreleri
     parser.add_argument('--senaryo', type=str, default='hipodrom', help='Ucus senaryosu adi (hipodrom, kacis, rastgele, statik)')
