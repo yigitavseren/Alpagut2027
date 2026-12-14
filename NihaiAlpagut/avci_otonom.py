@@ -317,17 +317,27 @@ class OtopilotYonetici:
         )
 
     def guided_waypoint_gonder(self, lat, lon, alt_agl):
-        """ArduPlane GUIDED modda dinamik hedef noktaya (GOTO) yonlendirir"""
+        """ArduPlane GUIDED modda dinamik hedef noktaya (GOTO) yonlendirir ve irtifa egimini sifirlar"""
         if self.master is None or lat == 0.0 or lon == 0.0 or alt_agl < 5.0:
             return
-        self.master.mav.mission_item_send(
+        self.master.mav.mission_item_int_send(
             self.master.target_system,
             self.master.target_component,
             0,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
             mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
             2, 0, 0, 0, 0, 0,
-            float(lat), float(lon), float(alt_agl)
+            int(lat * 1e7), int(lon * 1e7), float(alt_agl)
+        )
+        # setup_alt_slope'in 300m ileriye suzme gecikmesini kaldirmak icin anlik irtifa guncellemesi (current=3)
+        self.master.mav.mission_item_int_send(
+            self.master.target_system,
+            self.master.target_component,
+            0,
+            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+            mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
+            3, 0, 0, 0, 0, 0,
+            int(lat * 1e7), int(lon * 1e7), float(alt_agl)
         )
 
     def hiz_ayarla(self, hiz_ms):
@@ -1200,7 +1210,7 @@ def main():
     parser.add_argument('--model', type=str, default='best.pt', help='YOLOv8 model dosyasi')
     parser.add_argument('--conf', type=float, default=0.10, help='YOLO guven esigi')
     parser.add_argument('--imgsz', type=int, default=640, help='YOLO cikarim boyutu')
-    parser.add_argument('--target-alt', type=float, default=40.0, help='Kalkis irtifasi (metre AGL)')
+    parser.add_argument('--target-alt', type=float, default=32.0, help='Kalkis irtifasi (metre AGL)')
     parser.add_argument('--cruise-thrust', type=float, default=0.60, help='Seyir gazi (0.0 - 1.0)')
     parser.add_argument('--ground-pwm', type=int, default=1650, help='Yer taksi gazi PWM')
 
