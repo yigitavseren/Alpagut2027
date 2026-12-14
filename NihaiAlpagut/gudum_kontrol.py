@@ -157,8 +157,8 @@ class OrantiliSeyruseferGudum:
     Sabit 'lookahead' yerine yaklasma mesafesine gore t_lead hesaplar ve GUIDED modun
     loiter dongusune girmemesi icin ufuk projeksiyonlu yonlendirme uretir.
     """
-    def __init__(self, pn_kazanc=2.8, ideal_mesafe_m=35.0, min_alt=16.0, max_alt=95.0,
-                 min_hiz=12.0, max_hiz=24.0):
+    def __init__(self, pn_kazanc=2.8, ideal_mesafe_m=45.0, min_alt=16.0, max_alt=95.0,
+                 min_hiz=11.5, max_hiz=24.0):
         self.pn_kazanc = pn_kazanc
         self.ideal_mesafe_m = ideal_mesafe_m
         self.min_alt = min_alt
@@ -207,8 +207,8 @@ class OrantiliSeyruseferGudum:
             dir_xy[0] * s_ang + dir_xy[1] * c_ang
         ], dtype=np.float64)
 
-        # ArduPlane GUIDED modu waypoint'e ulastim sanip loiter'a girmesin diye ufuk projeksiyonu
-        ufuk_mesafesi = max(280.0, mesafe_xy + 160.0)
+        # ArduPlane GUIDED moda waypoint'e ulastim sanip loiter'a girmesin diye ufuk projeksiyonu
+        ufuk_mesafesi = max(140.0, mesafe_xy + 50.0)
         hedef_enu_e = float(avci_pos[0] + gudum_dir_xy[0] * ufuk_mesafesi)
         hedef_enu_n = float(avci_pos[1] + gudum_dir_xy[1] * ufuk_mesafesi)
         hedef_alt = float(np.clip(onleme_pos[2], self.min_alt, self.max_alt))

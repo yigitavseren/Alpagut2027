@@ -317,7 +317,7 @@ class OtopilotYonetici:
         )
 
     def guided_waypoint_gonder(self, lat, lon, alt_agl):
-        """ArduPlane GUIDED modda dinamik hedef noktaya (GOTO) yonlendirir ve irtifa egimini sifirlar"""
+        """ArduPlane GUIDED modda dinamik hedef noktaya (GOTO) yonlendirir"""
         if self.master is None or lat == 0.0 or lon == 0.0 or alt_agl < 5.0:
             return
         self.master.mav.mission_item_int_send(
@@ -327,16 +327,6 @@ class OtopilotYonetici:
             mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
             mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
             2, 0, 0, 0, 0, 0,
-            int(lat * 1e7), int(lon * 1e7), float(alt_agl)
-        )
-        # setup_alt_slope'in 300m ileriye suzme gecikmesini kaldirmak icin anlik irtifa guncellemesi (current=3)
-        self.master.mav.mission_item_int_send(
-            self.master.target_system,
-            self.master.target_component,
-            0,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-            mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
-            3, 0, 0, 0, 0, 0,
             int(lat * 1e7), int(lon * 1e7), float(alt_agl)
         )
 
@@ -1225,7 +1215,7 @@ def main():
                         help='2. ucak MAVLink portu (--hedef-kaynak mavlink icin)')
     parser.add_argument('--hedef-hz', type=float, default=1.0,
                         help='Konum guncelleme frekansi Hz (Varsayilan: 1.0 Hz gercekci yarisma telemetrisi)')
-    parser.add_argument('--ideal-mesafe', type=float, default=35.0,
+    parser.add_argument('--ideal-mesafe', type=float, default=45.0,
                         help='Konum takibinde hedeflenen kuyruk takip mesafesi (metre)')
     parser.add_argument('--no-yolo', action='store_true',
                         help='YOLOv8 cikarimini kapatir (konum_takip modunda 20 Hz tam hizli ucus icin)')
