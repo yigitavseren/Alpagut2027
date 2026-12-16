@@ -374,8 +374,13 @@ class OtopilotYonetici:
         # Pitot/airspeed sensoru kapaliysa (ARSPD_TYPE=0) TECS yalnizca TRIM_THROTTLE ile gaz belirler
         if self.arspd_type == 0:
             oran = (komut_hiz - self.airspeed_min) / max(1.0, self.airspeed_max - self.airspeed_min)
-            gaz_pct = float(np.clip(44.0 + oran * (86.0 - 44.0), 42.0, 88.0))
-            if self.son_ayarlanan_gaz is None or abs(self.son_ayarlanan_gaz - gaz_pct) >= 2.0:
+            gaz_hedef = float(np.clip(44.0 + oran * (86.0 - 44.0), 42.0, 88.0))
+            if self.son_ayarlanan_gaz is not None:
+                # Yavaslamada ani burun ezmesini onlemek icin gazi yumusak dusur
+                gaz_pct = self.son_ayarlanan_gaz + float(np.clip(gaz_hedef - self.son_ayarlanan_gaz, -5.0, 12.0))
+            else:
+                gaz_pct = gaz_hedef
+            if self.son_ayarlanan_gaz is None or abs(self.son_ayarlanan_gaz - gaz_pct) >= 1.5:
                 self.master.mav.param_set_send(
                     self.master.target_system, self.master.target_component,
                     b'TRIM_THROTTLE', gaz_pct, mavutil.mavlink.MAV_PARAM_TYPE_REAL32
@@ -792,7 +797,14 @@ class AlpagutAvciTakip:
         # ArduPlane GUIDED moda waypoint + hiz emri (2 Hz kararli guncelleme)
         if (simdiki_zaman - self.son_wp_zamani) >= 0.45:
             wp_lat, wp_lon = self.donusturucu.enu_to_latlon(gudum["wp_east"], gudum["wp_north"])
-            self.otopilot.guided_waypoint_gonder(wp_lat, wp_lon, gudum["wp_alt"])
+            # Baro kaymasi telafisi: ArduPilot alt_agl ile gercek irtifa farkini kapat
+            delta_z = gudum["wp_alt"] - float(avci_pos[2])
+            komut_alt = float(np.clip(
+                self.otopilot.irtifa_agl + delta_z,
+                self.pn_gudum.min_alt,
+                self.pn_gudum.max_alt + 25.0,
+            ))
+            self.otopilot.guided_waypoint_gonder(wp_lat, wp_lon, komut_alt)
             self.otopilot.hiz_ayarla(gudum["onerilen_hiz"])
             self.son_wp_zamani = simdiki_zaman
 
@@ -952,22 +964,29 @@ class AlpagutAvciTakip:
                     self.pid_pitch.reset()
                     print(f"\n[HIBRIT -> KAMERA] Hedef menzilde ve kamerada (%{hedef_conf*100:.0f})! Ince PID takibe gecildi.")
                 else:
+                    irtifa_uyumlu = (
+                        np.isnan(gt["avci_z"])
+                        or np.isnan(gt["kukla_z"])
+                        or abs(gt["kukla_z"] - gt["avci_z"]) <= 5.0
+                    )
                     yolo_kilit_hazir = (
-                        hedef_bulundu
+                        irtifa_uyumlu
+                        and hedef_bulundu
                         and hedef_kutu is not None
-                        and (hedef_kutu[2] - hedef_kutu[0]) >= 18
-                        and abs(hedef_cx - ekran_cx) <= w * 0.35
-                        and abs(hedef_cy - ekran_cy) <= h * 0.35
+                        and (hedef_kutu[2] - hedef_kutu[0]) >= (w * 0.05)
+                        and abs(hedef_cx - ekran_cx) <= w * 0.25
+                        and abs(hedef_cy - ekran_cy) <= h * 0.25
                     )
                     gt_kilit_hazir = (
-                        self.model is None
+                        irtifa_uyumlu
+                        and self.model is None
                         and not self.args.oracle
                         and gt["gt_in_fov"] == 1
                         and not np.isnan(gt["gt_dist_m"])
-                        and gt["gt_dist_m"] <= 60.0
+                        and gt["gt_dist_m"] <= 30.0
                         and not np.isnan(gt["gt_proj_u"])
-                        and abs(gt["gt_proj_u"] - ekran_cx) <= w * 0.35
-                        and abs(gt["gt_proj_v"] - ekran_cy) <= h * 0.35
+                        and abs(gt["gt_proj_u"] - ekran_cx) <= w * 0.25
+                        and abs(gt["gt_proj_v"] - ekran_cy) <= h * 0.25
                     )
                     ekran_kilit_hazir = yolo_kilit_hazir or gt_kilit_hazir
 
@@ -1300,8 +1319,8 @@ def main():
                         help='2. ucak MAVLink portu (--hedef-kaynak mavlink icin)')
     parser.add_argument('--hedef-hz', type=float, default=1.0,
                         help='Konum guncelleme frekansi Hz (Varsayilan: 1.0 Hz gercekci yarisma telemetrisi)')
-    parser.add_argument('--ideal-mesafe', type=float, default=45.0,
-                        help='Konum takibinde hedeflenen kuyruk takip mesafesi (metre)')
+    parser.add_argument('--ideal-mesafe', type=float, default=22.0,
+                        help='Konum takibinde hedeflenen kuyruk takip mesafesi (TEKNOFEST >=%5 icin ~22m)')
     parser.add_argument('--no-yolo', action='store_true',
                         help='YOLOv8 cikarimini kapatir (konum_takip modunda 20 Hz tam hizli ucus icin)')
 

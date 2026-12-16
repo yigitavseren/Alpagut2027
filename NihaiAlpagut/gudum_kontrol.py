@@ -157,7 +157,7 @@ class OrantiliSeyruseferGudum:
     Sabit 'lookahead' yerine yaklasma mesafesine gore t_lead hesaplar ve GUIDED modun
     loiter dongusune girmemesi icin ufuk projeksiyonlu yonlendirme uretir.
     """
-    def __init__(self, pn_kazanc=2.8, ideal_mesafe_m=45.0, min_alt=16.0, max_alt=95.0,
+    def __init__(self, pn_kazanc=2.8, ideal_mesafe_m=22.0, min_alt=16.0, max_alt=95.0,
                  min_hiz=12.0, max_hiz=20.0):
         self.pn_kazanc = pn_kazanc
         self.ideal_mesafe_m = ideal_mesafe_m
@@ -180,12 +180,12 @@ class OrantiliSeyruseferGudum:
         avci_hiz = float(np.linalg.norm(avci_vel))
         hedef_hiz = float(np.linalg.norm(hedef_vel))
 
-        # Uyarlamali onleme suresi: uzaktayken onde kes, <=50m kuyruk takibinde dogrudan hizaya gir
+        # Uyarlamali onleme suresi: uzaktayken onde kes, yakin kuyruk takibinde dogrudan hizaya gir
         efektif_hiz = max(avci_hiz, 12.0)
-        if mesafe_3d <= 50.0:
-            t_lead = float(np.clip((mesafe_3d - 20.0) / 75.0, 0.05, 0.40))
+        if mesafe_3d <= 35.0:
+            t_lead = float(np.clip((mesafe_3d - 12.0) / 60.0, 0.05, 0.35))
         else:
-            t_lead = float(np.clip((mesafe_3d / efektif_hiz) * 0.50, 0.40, 1.8))
+            t_lead = float(np.clip((mesafe_3d / efektif_hiz) * 0.50, 0.35, 1.8))
         onleme_pos = hedef_pos + hedef_vel * t_lead
 
         # Yaklasma ve LOS acisal hiz vektoru (2D yatay duzlemde PN duzeltmesi)
@@ -225,17 +225,25 @@ class OrantiliSeyruseferGudum:
         hedef_enu_n = float(avci_pos[1] + gudum_dir_xy[1] * ufuk_mesafesi)
         hedef_alt = float(np.clip(onleme_pos[2], self.min_alt, self.max_alt))
 
-        # 2 Asamali Hiz Kontrolu:
-        #   Faz 1 (Ekrana net gelene kadar >55m): Tam gaz kapanma (max_hiz)
-        #   Faz 2 (Ekrana net geldi / <=55m): Kuklanin gercek hiziyla esitle + hafif mesafe duzeltmesi
+        # 3 Asamali Hiz & Kilitlenme Kontrolu:
+        #   Faz 1 (IRTIFA_ESITLE): Irtifa farki > 4m ise once guvenli tirmanis hiziyla ayni irtifaya cik
+        #   Faz 2 (YAKLASMA_TAM): Hedef dikdortgende >=%5 gorunene / ideal_mesafe+6m'ye kadar tam gaz yaklas
+        #   Faz 3 (HIZ_ESIT): Ayni irtifada ve guzel kilit boyutundayken kukla hiziyla esitle
         baz_hedef_hiz = hedef_hiz if hedef_hiz > 5.0 else 14.0
-        if not onde_mi and mesafe_3d < 60.0:
-            # Hedefin onune gectiysek en dusuk hiza dusup arkaya dusmesini bekle
+        irtifa_farki = float(hedef_pos[2] - avci_pos[2])
+        irtifa_tamam = (abs(irtifa_farki) <= 4.5)
+        fren_mesafesi = max(self.ideal_mesafe_m + 6.0, 28.0)
+
+        if not onde_mi and mesafe_3d < max(45.0, self.ideal_mesafe_m + 18.0):
             onerilen_hiz = float(self.min_hiz)
             hiz_fazi = "SOLLAMA_FREN"
-        elif ekran_kilit_hazir or mesafe_3d <= 55.0:
+        elif not irtifa_tamam:
+            # Tirmanista bayilmamak ve hizla ayni irtifaya oturmak icin yuksek seyir hizi
+            onerilen_hiz = float(min(self.max_hiz, 19.0))
+            hiz_fazi = "IRTIFA_ESITLE"
+        elif ekran_kilit_hazir or mesafe_3d <= fren_mesafesi:
             mesafe_farki = mesafe_3d - self.ideal_mesafe_m
-            onerilen_hiz = float(np.clip(baz_hedef_hiz + 0.06 * mesafe_farki, self.min_hiz, self.max_hiz))
+            onerilen_hiz = float(np.clip(baz_hedef_hiz + 0.08 * mesafe_farki, self.min_hiz, self.max_hiz))
             hiz_fazi = "HIZ_ESIT"
         else:
             onerilen_hiz = float(self.max_hiz)
