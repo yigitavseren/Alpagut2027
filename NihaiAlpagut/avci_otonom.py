@@ -53,7 +53,7 @@ except ImportError:
 
 # Mini Talon STL kanat acikligi (sol + sag kanat: -0.64m .. +0.64m) ve SDF kamera HFOV
 KUKLA_KANAT_ACIKLIGI_M = 1.28
-KAMERA_HFOV_RAD = 0.80
+KAMERA_HFOV_RAD = 1.10
 KAMERA_OFSET_BODY = np.array([0.55, 0.0, 0.10], dtype=np.float64)
 
 
@@ -607,6 +607,7 @@ class UcusLoglayici:
             "model": args.model,
             "conf": args.conf,
             "imgsz": args.imgsz,
+            "hfov_rad": KAMERA_HFOV_RAD,
             "derotate": bool(args.derotate),
             "oracle_gt": bool(args.oracle),
             "komut_tutma_s": 0.85,
@@ -986,13 +987,14 @@ class AlpagutAvciTakip:
                         and abs(hedef_cx - ekran_cx) <= w * 0.25
                         and abs(hedef_cy - ekran_cy) <= h * 0.25
                     )
+                    tekno_max_dist_m = KUKLA_KANAT_ACIKLIGI_M / (0.05 * 2.0 * math.tan(KAMERA_HFOV_RAD / 2.0))
                     gt_kilit_hazir = (
                         irtifa_uyumlu
                         and self.model is None
                         and not self.args.oracle
                         and gt["gt_in_fov"] == 1
                         and not np.isnan(gt["gt_dist_m"])
-                        and gt["gt_dist_m"] <= 30.0
+                        and gt["gt_dist_m"] <= tekno_max_dist_m
                         and not np.isnan(gt["gt_proj_u"])
                         and abs(gt["gt_proj_u"] - ekran_cx) <= w * 0.25
                         and abs(gt["gt_proj_v"] - ekran_cy) <= h * 0.25
@@ -1328,8 +1330,8 @@ def main():
                         help='2. ucak MAVLink portu (--hedef-kaynak mavlink icin)')
     parser.add_argument('--hedef-hz', type=float, default=1.0,
                         help='Konum guncelleme frekansi Hz (Varsayilan: 1.0 Hz gercekci yarisma telemetrisi)')
-    parser.add_argument('--ideal-mesafe', type=float, default=18.0,
-                        help='Konum takibinde hedeflenen kuyruk takip mesafesi (YOLO & TEKNOFEST >=%5 icin ~18m)')
+    parser.add_argument('--ideal-mesafe', type=float, default=16.0,
+                        help='Konum takibinde hedeflenen kuyruk takip mesafesi (HFOV=1.10 TEKNOFEST >=%6 icin ~16m)')
     parser.add_argument('--no-yolo', action='store_true',
                         help='YOLOv8 cikarimini kapatir (konum_takip modunda 20 Hz tam hizli ucus icin)')
 

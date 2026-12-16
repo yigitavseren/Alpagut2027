@@ -102,6 +102,9 @@ def analiz_et(csv_yolu, img_w=1280, img_h=720, out_dir="analiz_ciktilari"):
         aktif_mask = np.ones(len(rows), dtype=bool)
         aktif_sure = float(np.sum(dt_arr))
 
+    hfov_rad = safe_float(meta.get("hfov_rad", 0.80), 0.80)
+    gt_kilit_max_m = 1.28 / (0.05 * 2.0 * math.tan(hfov_rad / 2.0))
+
     # 1. HEDEF YAKALAMA SURESI (ARAMA/TAKIP_KONUM -> ilk TAKIP veya ilk GT Vurus Alani girisi)
     arama_baslangic_t = None
     ilk_takip_t = None
@@ -113,7 +116,7 @@ def analiz_et(csv_yolu, img_w=1280, img_h=720, out_dir="analiz_ciktilari"):
             and not np.isnan(gt_u[idx_t])
             and abs(gt_u[idx_t] - img_w / 2.0) <= img_w * 0.25
             and abs(gt_v[idx_t] - img_h / 2.0) <= img_h * 0.25
-            and (not np.isnan(gt_dist[idx_t]) and gt_dist[idx_t] <= 30.3)
+            and (not np.isnan(gt_dist[idx_t]) and gt_dist[idx_t] <= gt_kilit_max_m)
         )
         if (d == "TAKIP" or gt_kilit_an) and ilk_takip_t is None and arama_baslangic_t is not None:
             ilk_takip_t = t_val
@@ -127,10 +130,10 @@ def analiz_et(csv_yolu, img_w=1280, img_h=720, out_dir="analiz_ciktilari"):
     vurus_ici = aktif_mask & (det_var == 1) & boyut_ok & (np.abs(err_x) <= lim_x) & (np.abs(err_y) <= lim_y)
     dar_ici = aktif_mask & (det_var == 1) & boyut_ok & (np.abs(err_x) <= img_w * 0.125) & (np.abs(err_y) <= img_h * 0.125)
 
-    # Konum takibi / GT tabanli kilitlenme (Gazebo GT vurus alani + <=30.3m yani >=%5 boyut)
+    # Konum takibi / GT tabanli kilitlenme (Gazebo GT vurus alani + HFOV'a gore >=%5 mesafe)
     gt_ex_all = np.where(~np.isnan(gt_u), gt_u - (img_w / 2.0), np.inf)
     gt_ey_all = np.where(~np.isnan(gt_v), gt_v - (img_h / 2.0), np.inf)
-    gt_menzil_ok = np.where(~np.isnan(gt_dist), gt_dist <= 30.3, False)
+    gt_menzil_ok = np.where(~np.isnan(gt_dist), gt_dist <= gt_kilit_max_m, False)
     gt_vurus_ici = aktif_mask & (gt_in_fov == 1) & gt_menzil_ok & (np.abs(gt_ex_all) <= lim_x) & (np.abs(gt_ey_all) <= lim_y)
     gt_kilit_orani = (float(np.sum(dt_arr[gt_vurus_ici])) / aktif_sure) * 100.0 if aktif_sure > 0 else 0.0
 
@@ -242,6 +245,7 @@ def analiz_et(csv_yolu, img_w=1280, img_h=720, out_dir="analiz_ciktilari"):
         "kesintisiz_4s_adet": kesintisiz_kilit_sayisi,
         "maks_kesintisiz_s": maks_kesintisiz_kilit,
         "gt_kilit_orani_pct": gt_kilit_orani,
+        "gt_kilit_max_m": gt_kilit_max_m,
         "gt_4s_adet": gt_4s_adet,
         "gt_maks_s": gt_maks_s,
         "rmse_tespit_px": rmse_tespit,
@@ -306,7 +310,7 @@ def yazdir_rapor(sonuclar):
         print(f"\nDosya: {s['dosya']} | Gudum: {s['gudum']} | Senaryo: {s['senaryo']} | Ruzgar: {s['ruzgar']} | Derotate: {s['derotate']} | Oracle: {s['oracle']}")
         print(f"  Aktif Sure       : {s['sure_s']:.1f} s  | Ilk Yakalama Suresi: {s['yakalama_s']:.2f} s" if not np.isnan(s['yakalama_s']) else f"  Aktif Sure       : {s['sure_s']:.1f} s  | Ilk Yakalama: Tespit Yok")
         print(f"  Kilitlenme (YOLO): %{s['kilit_orani_pct']:.2f} (4s Kilit: {s['kesintisiz_4s_adet']} adet, Maks: {s['maks_kesintisiz_s']:.2f}s) | Hassas: %{s['dar_kilit_pct']:.2f}")
-        print(f"  Kilitlenme (GT)  : %{s['gt_kilit_orani_pct']:.2f} (>=%5 / <=30.3m Vurus Alani) | GT 4s Kilit: {s['gt_4s_adet']} adet (Maks: {s['gt_maks_s']:.2f}s)")
+        print(f"  Kilitlenme (GT)  : %{s['gt_kilit_orani_pct']:.2f} (>=%5 / <={s.get('gt_kilit_max_m', 30.3):.1f}m Vurus Alani) | GT 4s Kilit: {s['gt_4s_adet']} adet (Maks: {s['gt_maks_s']:.2f}s)")
         print(f"  Piksel RMSE (Det): {s['rmse_tespit_px']:.1f} px (X: {s['rmse_x_px']:.1f}, Y: {s['rmse_y_px']:.1f}) | GT FOV-ici RMSE: {s['rmse_gt_fov_px']:.1f} px")
         print(f"  FOV-Ici Recall   : %{s['fov_recall_pct']:.2f} | Tespit Kayip Bosluk P50/P90/Max: {s['bosluk_p50_s']:.2f}s / {s['bosluk_p90_s']:.2f}s / {s['bosluk_max_s']:.2f}s")
         print(f"  Mesafe Kestirimi : MAE = {s['dist_mae_m']:.2f} m (%{s['dist_mape_pct']:.1f})")
