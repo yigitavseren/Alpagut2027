@@ -158,7 +158,7 @@ class OrantiliSeyruseferGudum:
     loiter dongusune girmemesi icin ufuk projeksiyonlu yonlendirme uretir.
     """
     def __init__(self, pn_kazanc=2.8, ideal_mesafe_m=45.0, min_alt=16.0, max_alt=95.0,
-                 min_hiz=11.5, max_hiz=20.0):
+                 min_hiz=12.0, max_hiz=20.0):
         self.pn_kazanc = pn_kazanc
         self.ideal_mesafe_m = ideal_mesafe_m
         self.min_alt = min_alt

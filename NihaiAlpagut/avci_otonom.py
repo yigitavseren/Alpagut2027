@@ -165,6 +165,11 @@ class OtopilotYonetici:
         self.vy_north = 0.0
         self.vz_up = 0.0
         self.son_ayarlanan_hiz = None
+        self.arspd_type = None
+        self.airspeed_min = 12.0
+        self.airspeed_max = 20.0
+        self.baz_trim_throttle = 60.0
+        self.son_ayarlanan_gaz = None
         self.aktif_mod = "BILINMIYOR"
 
     def baglan(self):
@@ -182,12 +187,21 @@ class OtopilotYonetici:
             1
         )
 
+        for pname in (b'ARSPD_TYPE', b'AIRSPEED_MIN', b'AIRSPEED_MAX', b'TRIM_THROTTLE'):
+            self.master.mav.param_request_read_send(
+                self.master.target_system,
+                self.master.target_component,
+                pname,
+                -1
+            )
+
         for _ in range(25):
             self.telemetri_guncelle()
-            if self.aktif_mod not in ["BILINMIYOR", "INITIALISING"]:
+            if self.aktif_mod not in ["BILINMIYOR", "INITIALISING"] and self.arspd_type is not None:
                 break
             time.sleep(0.08)
-        print(f"[OTOPILOT] Hazir! Mod: {self.aktif_mod}")
+        arspd_bilgi = f"ARSPD_TYPE={int(self.arspd_type)}" if self.arspd_type is not None else "ARSPD_TYPE=?"
+        print(f"[OTOPILOT] Hazir! Mod: {self.aktif_mod} | {arspd_bilgi} | Hiz Araligi: [{self.airspeed_min:.1f}, {self.airspeed_max:.1f}] m/s")
 
     def telemetri_guncelle(self):
         if self.master is None:
@@ -195,7 +209,7 @@ class OtopilotYonetici:
 
         while True:
             msg = self.master.recv_match(
-                type=['VFR_HUD', 'HEARTBEAT', 'GLOBAL_POSITION_INT', 'ATTITUDE'],
+                type=['VFR_HUD', 'HEARTBEAT', 'GLOBAL_POSITION_INT', 'ATTITUDE', 'PARAM_VALUE'],
                 blocking=False
             )
             if msg is None:
@@ -227,6 +241,18 @@ class OtopilotYonetici:
                     if no == mod_sayi:
                         self.aktif_mod = mod_adi
                         break
+            elif msg_type == 'PARAM_VALUE':
+                pid = msg.param_id.decode('utf-8', errors='ignore') if isinstance(msg.param_id, bytes) else str(msg.param_id)
+                pid = pid.rstrip('\x00').strip()
+                pval = float(msg.param_value)
+                if pid == 'ARSPD_TYPE':
+                    self.arspd_type = int(round(pval))
+                elif pid == 'AIRSPEED_MIN' and pval >= 5.0:
+                    self.airspeed_min = pval
+                elif pid == 'AIRSPEED_MAX' and pval > self.airspeed_min:
+                    self.airspeed_max = pval
+                elif pid == 'TRIM_THROTTLE' and 20.0 <= pval <= 95.0 and self.son_ayarlanan_gaz is None:
+                    self.baz_trim_throttle = pval
 
     def mod_degistir(self, yeni_mod, zaman_asimi=6.0):
         if self.master is None:
@@ -334,16 +360,27 @@ class OtopilotYonetici:
         """ArduPlane seyir hava hizini uyarlamali olarak ayarlar"""
         if self.master is None:
             return
-        if self.son_ayarlanan_hiz is not None and abs(self.son_ayarlanan_hiz - hiz_ms) < 0.7:
-            return
-        self.master.mav.command_long_send(
-            self.master.target_system,
-            self.master.target_component,
-            mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
-            0,
-            0, float(hiz_ms), -1, 0, 0, 0, 0
-        )
-        self.son_ayarlanan_hiz = float(hiz_ms)
+        komut_hiz = float(np.clip(hiz_ms, self.airspeed_min, self.airspeed_max))
+        if self.son_ayarlanan_hiz is None or abs(self.son_ayarlanan_hiz - komut_hiz) >= 0.7:
+            self.master.mav.command_long_send(
+                self.master.target_system,
+                self.master.target_component,
+                mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
+                0,
+                0, komut_hiz, -1, 0, 0, 0, 0
+            )
+            self.son_ayarlanan_hiz = komut_hiz
+
+        # Pitot/airspeed sensoru kapaliysa (ARSPD_TYPE=0) TECS yalnizca TRIM_THROTTLE ile gaz belirler
+        if self.arspd_type == 0:
+            oran = (komut_hiz - self.airspeed_min) / max(1.0, self.airspeed_max - self.airspeed_min)
+            gaz_pct = float(np.clip(44.0 + oran * (86.0 - 44.0), 42.0, 88.0))
+            if self.son_ayarlanan_gaz is None or abs(self.son_ayarlanan_gaz - gaz_pct) >= 2.0:
+                self.master.mav.param_set_send(
+                    self.master.target_system, self.master.target_component,
+                    b'TRIM_THROTTLE', gaz_pct, mavutil.mavlink.MAV_PARAM_TYPE_REAL32
+                )
+                self.son_ayarlanan_gaz = gaz_pct
 
     def guvenli_guided_parametreleri(self):
         """Konum gudumu sirasinda kararli yatis ve L1 donus parametrelerini ayarlar"""
@@ -357,6 +394,11 @@ class OtopilotYonetici:
             self.master.target_system, self.master.target_component,
             b'NAVL1_PERIOD', 12.0, mavutil.mavlink.MAV_PARAM_TYPE_REAL32
         )
+        if self.arspd_type == 0:
+            self.master.mav.param_set_send(
+                self.master.target_system, self.master.target_component,
+                b'THR_MAX', 90.0, mavutil.mavlink.MAV_PARAM_TYPE_REAL32
+            )
 
 
 # ==============================================================================
@@ -1220,6 +1262,12 @@ class AlpagutAvciTakip:
 
     def kapat(self):
         print("\n[KAPATILIYOR] Sistem guvenle sonlandiriliyor...")
+        if self.otopilot.master is not None and self.otopilot.arspd_type == 0 and self.otopilot.son_ayarlanan_gaz is not None:
+            self.otopilot.master.mav.param_set_send(
+                self.otopilot.master.target_system,
+                self.otopilot.master.target_component,
+                b'TRIM_THROTTLE', float(self.otopilot.baz_trim_throttle), mavutil.mavlink.MAV_PARAM_TYPE_REAL32
+            )
         if self.args.ground_test:
             self.otopilot.rc_override_gonder(roll_pwm=1500, pitch_pwm=1500, throttle_pwm=1000, rudder_pwm=1500)
         self.loglayici.kapat()
