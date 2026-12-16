@@ -397,7 +397,7 @@ class OtopilotYonetici:
         )
         self.master.mav.param_set_send(
             self.master.target_system, self.master.target_component,
-            b'NAVL1_PERIOD', 12.0, mavutil.mavlink.MAV_PARAM_TYPE_REAL32
+            b'NAVL1_PERIOD', 9.5, mavutil.mavlink.MAV_PARAM_TYPE_REAL32
         )
         if self.arspd_type == 0:
             self.master.mav.param_set_send(
@@ -794,8 +794,8 @@ class AlpagutAvciTakip:
         )
         self.son_gudum_ozet = gudum
 
-        # ArduPlane GUIDED moda waypoint + hiz emri (2 Hz kararli guncelleme)
-        if (simdiki_zaman - self.son_wp_zamani) >= 0.45:
+        # ArduPlane GUIDED moda waypoint + hiz emri (4 Hz seri manevra guncellemesi)
+        if (simdiki_zaman - self.son_wp_zamani) >= 0.25:
             wp_lat, wp_lon = self.donusturucu.enu_to_latlon(gudum["wp_east"], gudum["wp_north"])
             # Baro kaymasi telafisi: ArduPilot alt_agl ile gercek irtifa farkini kapat
             delta_z = gudum["wp_alt"] - float(avci_pos[2])
@@ -891,14 +891,19 @@ class AlpagutAvciTakip:
                     hedef_bulundu = True
             elif self.model is not None:
                 results = self.model(frame, imgsz=self.args.imgsz, conf=self.args.conf, verbose=False)
-                # En yuksek guven skorlu kutuyu sec
+                # En yuksek guven skorlu gecerli (yol/zemin dev kutusu olmayan) hedefi sec
                 best_conf = -1.0
                 for r in results:
                     for box in r.boxes:
                         c = float(box.conf[0])
+                        x1, y1, x2, y2 = map(int, box.xyxy[0])
+                        bw_box = max(1, x2 - x1)
+                        bh_box = max(1, y2 - y1)
+                        # Fiziksel ucak boyut siniri: pist/yol gibi dev yanlis alarmlari ele
+                        if bw_box > (w * 0.45) or bh_box > (h * 0.45) or (bw_box * bh_box) > (w * h * 0.20):
+                            continue
                         if c > best_conf:
                             best_conf = c
-                            x1, y1, x2, y2 = map(int, box.xyxy[0])
                             hedef_cx = (x1 + x2) // 2
                             hedef_cy = (y1 + y2) // 2
                             hedef_kutu = (x1, y1, x2, y2)
@@ -1319,8 +1324,8 @@ def main():
                         help='2. ucak MAVLink portu (--hedef-kaynak mavlink icin)')
     parser.add_argument('--hedef-hz', type=float, default=1.0,
                         help='Konum guncelleme frekansi Hz (Varsayilan: 1.0 Hz gercekci yarisma telemetrisi)')
-    parser.add_argument('--ideal-mesafe', type=float, default=22.0,
-                        help='Konum takibinde hedeflenen kuyruk takip mesafesi (TEKNOFEST >=%5 icin ~22m)')
+    parser.add_argument('--ideal-mesafe', type=float, default=19.0,
+                        help='Konum takibinde hedeflenen kuyruk takip mesafesi (YOLO & TEKNOFEST >=%5 icin ~19m)')
     parser.add_argument('--no-yolo', action='store_true',
                         help='YOLOv8 cikarimini kapatir (konum_takip modunda 20 Hz tam hizli ucus icin)')
 

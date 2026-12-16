@@ -50,7 +50,7 @@ class HedefKalmanKestirici:
     6 Durumlu Dogrusal Kalman Filtresi: x = [px, py, pz, vx, vy, vz]^T (ENU metre ve m/s)
     1 Hz gibi dusuk frekansli konum olcumlerinden 10-20 Hz puruzsuz konum/hiz tahmini uretir.
     """
-    def __init__(self, pos_meas_std=1.2, vel_meas_std=1.8, accel_process_std=2.5):
+    def __init__(self, pos_meas_std=0.8, vel_meas_std=1.2, accel_process_std=5.5):
         self.state = np.zeros(6, dtype=np.float64)
         self.P = np.eye(6, dtype=np.float64) * 25.0
         self.baslatildi = False
@@ -157,14 +157,15 @@ class OrantiliSeyruseferGudum:
     Sabit 'lookahead' yerine yaklasma mesafesine gore t_lead hesaplar ve GUIDED modun
     loiter dongusune girmemesi icin ufuk projeksiyonlu yonlendirme uretir.
     """
-    def __init__(self, pn_kazanc=2.8, ideal_mesafe_m=22.0, min_alt=16.0, max_alt=95.0,
-                 min_hiz=12.0, max_hiz=20.0):
+    def __init__(self, pn_kazanc=2.8, ideal_mesafe_m=19.0, min_alt=16.0, max_alt=95.0,
+                 min_hiz=12.0, max_hiz=20.0, irtifa_ofset_m=-1.5):
         self.pn_kazanc = pn_kazanc
         self.ideal_mesafe_m = ideal_mesafe_m
         self.min_alt = min_alt
         self.max_alt = max_alt
         self.min_hiz = min_hiz
         self.max_hiz = max_hiz
+        self.irtifa_ofset_m = irtifa_ofset_m
 
     def hesapla(self, avci_pos: np.ndarray, avci_vel: np.ndarray,
                 hedef_pos: np.ndarray, hedef_vel: np.ndarray,
@@ -210,9 +211,9 @@ class OrantiliSeyruseferGudum:
         else:
             dir_xy = d_vec / d_norm
 
-        # Yakin kuyruk takibinde (<50m) icerden kesip kameradan kacirmamak icin PN'i yumusat
-        pn_olcek = float(np.clip((mesafe_3d - 25.0) / 35.0, 0.15, 1.0))
-        pn_sapma_rad = float(np.clip(self.pn_kazanc * pn_olcek * omega_los * 0.55, -0.32, 0.32))
+        # Yakin donuslerde de hedefin manevrasina aninda reaksiyon vermek icin guclu PN
+        pn_olcek = float(np.clip((mesafe_3d - 10.0) / 30.0, 0.55, 1.0))
+        pn_sapma_rad = float(np.clip(self.pn_kazanc * pn_olcek * omega_los * 0.65, -0.48, 0.48))
         c_ang, s_ang = math.cos(pn_sapma_rad), math.sin(pn_sapma_rad)
         gudum_dir_xy = np.array([
             dir_xy[0] * c_ang - dir_xy[1] * s_ang,
@@ -220,19 +221,20 @@ class OrantiliSeyruseferGudum:
         ], dtype=np.float64)
 
         # ArduPlane GUIDED moda waypoint'e ulastim sanip loiter'a girmesin diye ufuk projeksiyonu
-        ufuk_mesafesi = max(160.0, mesafe_xy + 60.0)
+        ufuk_mesafesi = max(110.0, mesafe_xy + 45.0)
         hedef_enu_e = float(avci_pos[0] + gudum_dir_xy[0] * ufuk_mesafesi)
         hedef_enu_n = float(avci_pos[1] + gudum_dir_xy[1] * ufuk_mesafesi)
-        hedef_alt = float(np.clip(onleme_pos[2], self.min_alt, self.max_alt))
+        alt_ofset = self.irtifa_ofset_m if onleme_pos[2] >= 25.0 else 0.0
+        hedef_alt = float(np.clip(onleme_pos[2] + alt_ofset, self.min_alt, self.max_alt))
 
         # 3 Asamali Hiz & Kilitlenme Kontrolu:
-        #   Faz 1 (IRTIFA_ESITLE): Irtifa farki > 4m ise once guvenli tirmanis hiziyla ayni irtifaya cik
+        #   Faz 1 (IRTIFA_ESITLE): Irtifa farki > 4.5m ise once guvenli tirmanis hiziyla ayni irtifaya cik
         #   Faz 2 (YAKLASMA_TAM): Hedef dikdortgende >=%5 gorunene / ideal_mesafe+6m'ye kadar tam gaz yaklas
         #   Faz 3 (HIZ_ESIT): Ayni irtifada ve guzel kilit boyutundayken kukla hiziyla esitle
         baz_hedef_hiz = hedef_hiz if hedef_hiz > 5.0 else 14.0
-        irtifa_farki = float(hedef_pos[2] - avci_pos[2])
+        irtifa_farki = float(hedef_alt - avci_pos[2])
         irtifa_tamam = (abs(irtifa_farki) <= 4.5)
-        fren_mesafesi = max(self.ideal_mesafe_m + 6.0, 28.0)
+        fren_mesafesi = max(self.ideal_mesafe_m + 6.0, 25.0)
 
         if not onde_mi and mesafe_3d < max(45.0, self.ideal_mesafe_m + 18.0):
             onerilen_hiz = float(self.min_hiz)
