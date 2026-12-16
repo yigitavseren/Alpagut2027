@@ -179,9 +179,12 @@ class OrantiliSeyruseferGudum:
         avci_hiz = float(np.linalg.norm(avci_vel))
         hedef_hiz = float(np.linalg.norm(hedef_vel))
 
-        # Uyarlamali onleme suresi: uzaktayken onde kes, yakindayken kuyruga otur
+        # Uyarlamali onleme suresi: uzaktayken onde kes, <=50m kuyruk takibinde dogrudan hizaya gir
         efektif_hiz = max(avci_hiz, 12.0)
-        t_lead = float(np.clip((mesafe_3d / efektif_hiz) * 0.55, 0.35, 2.0))
+        if mesafe_3d <= 50.0:
+            t_lead = float(np.clip((mesafe_3d - 20.0) / 75.0, 0.05, 0.40))
+        else:
+            t_lead = float(np.clip((mesafe_3d / efektif_hiz) * 0.50, 0.40, 1.8))
         onleme_pos = hedef_pos + hedef_vel * t_lead
 
         # Yaklasma ve LOS acisal hiz vektoru (2D yatay duzlemde PN duzeltmesi)
@@ -191,6 +194,13 @@ class OrantiliSeyruseferGudum:
         # 2B skaler LOS donus hizi (rad/s): (r x v_rel) / r^2
         omega_los = (r_xy[0] * v_rel_xy[1] - r_xy[1] * v_rel_xy[0]) / r2
 
+        # Hedef avcinin onunde mi yoksa avci hedefi gecti mi?
+        avci_v_norm = float(math.hypot(avci_vel[0], avci_vel[1]))
+        onde_mi = True
+        if avci_v_norm > 2.0 and mesafe_xy > 1.0:
+            cos_aci = (r_xy[0] * avci_vel[0] + r_xy[1] * avci_vel[1]) / (mesafe_xy * avci_v_norm)
+            onde_mi = (cos_aci > 0.0)
+
         # Avci -> Onleme noktasi birim vektoru
         d_vec = onleme_pos[0:2] - avci_pos[0:2]
         d_norm = float(np.linalg.norm(d_vec))
@@ -199,8 +209,9 @@ class OrantiliSeyruseferGudum:
         else:
             dir_xy = d_vec / d_norm
 
-        # PN tabanli ek yanal sapma acisi (rad)
-        pn_sapma_rad = float(np.clip(self.pn_kazanc * omega_los * 0.65, -0.38, 0.38))
+        # Yakin kuyruk takibinde (<50m) icerden kesip kameradan kacirmamak icin PN'i yumusat
+        pn_olcek = float(np.clip((mesafe_3d - 25.0) / 35.0, 0.15, 1.0))
+        pn_sapma_rad = float(np.clip(self.pn_kazanc * pn_olcek * omega_los * 0.55, -0.32, 0.32))
         c_ang, s_ang = math.cos(pn_sapma_rad), math.sin(pn_sapma_rad)
         gudum_dir_xy = np.array([
             dir_xy[0] * c_ang - dir_xy[1] * s_ang,
@@ -208,16 +219,19 @@ class OrantiliSeyruseferGudum:
         ], dtype=np.float64)
 
         # ArduPlane GUIDED moda waypoint'e ulastim sanip loiter'a girmesin diye ufuk projeksiyonu
-        ufuk_mesafesi = max(140.0, mesafe_xy + 50.0)
+        ufuk_mesafesi = max(160.0, mesafe_xy + 60.0)
         hedef_enu_e = float(avci_pos[0] + gudum_dir_xy[0] * ufuk_mesafesi)
         hedef_enu_n = float(avci_pos[1] + gudum_dir_xy[1] * ufuk_mesafesi)
         hedef_alt = float(np.clip(onleme_pos[2], self.min_alt, self.max_alt))
 
-        # Surekli oransal hava hizi regülatörü (basamak sıçraması olmadan)
-        # Hedef önümüzde ve <40m mesafedeyse çarpışmamak için hafif yavaşla; uzaktaysa hızlan
-        baz_hedef_hiz = hedef_hiz if hedef_hiz > 5.0 else 13.0
-        mesafe_farki = mesafe_3d - self.ideal_mesafe_m
-        onerilen_hiz = float(np.clip(baz_hedef_hiz + 0.10 * mesafe_farki, self.min_hiz, self.max_hiz))
+        # Surekli oransal hava hizi regülatörü
+        baz_hedef_hiz = hedef_hiz if hedef_hiz > 5.0 else 14.0
+        if not onde_mi and mesafe_3d < 60.0:
+            # Hedefin onune gectiysek en dusuk hiza dusup arkaya dusmesini bekle
+            onerilen_hiz = float(self.min_hiz)
+        else:
+            mesafe_farki = mesafe_3d - self.ideal_mesafe_m
+            onerilen_hiz = float(np.clip(baz_hedef_hiz + 0.12 * mesafe_farki, self.min_hiz, self.max_hiz))
 
         return {
             "wp_east": hedef_enu_e,

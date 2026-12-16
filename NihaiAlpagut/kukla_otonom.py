@@ -35,7 +35,7 @@ except ImportError:
 
 
 class OtonomKukla:
-    def __init__(self, mode='hipodrom', cruise_speed=11.0, target_alt=38.0, seed=42):
+    def __init__(self, mode='hipodrom', cruise_speed=14.0, target_alt=44.0, seed=42):
         self.mode = mode
         self.cruise_speed = cruise_speed
         self.target_alt = target_alt
@@ -235,8 +235,8 @@ def main():
     parser.add_argument('--mode', type=str, default='hipodrom',
                         choices=['hipodrom', 'kacis', 'rastgele', 'oncu', 'daire', 'yer'],
                         help="Ucus modu: 'hipodrom' (Varsayilan), 'kacis', 'rastgele', 'oncu', 'daire', 'yer'")
-    parser.add_argument('--speed', type=float, default=11.0, help="Seyir ucus hizi (m/s)")
-    parser.add_argument('--alt', type=float, default=38.0, help="Hedef irtifa (metre)")
+    parser.add_argument('--speed', type=float, default=14.0, help="Seyir ucus hizi (m/s)")
+    parser.add_argument('--alt', type=float, default=44.0, help="Hedef irtifa (metre)")
     parser.add_argument('--seed', type=int, default=42, help="Rastgele senaryo tekrarlanabilirlik seed degeri")
 
     args = parser.parse_args()
