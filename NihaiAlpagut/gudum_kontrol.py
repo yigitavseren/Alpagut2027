@@ -158,7 +158,7 @@ class OrantiliSeyruseferGudum:
     loiter dongusune girmemesi icin ufuk projeksiyonlu yonlendirme uretir.
     """
     def __init__(self, pn_kazanc=2.8, ideal_mesafe_m=45.0, min_alt=16.0, max_alt=95.0,
-                 min_hiz=11.5, max_hiz=24.0):
+                 min_hiz=11.5, max_hiz=20.0):
         self.pn_kazanc = pn_kazanc
         self.ideal_mesafe_m = ideal_mesafe_m
         self.min_alt = min_alt
@@ -167,7 +167,8 @@ class OrantiliSeyruseferGudum:
         self.max_hiz = max_hiz
 
     def hesapla(self, avci_pos: np.ndarray, avci_vel: np.ndarray,
-                hedef_pos: np.ndarray, hedef_vel: np.ndarray) -> dict:
+                hedef_pos: np.ndarray, hedef_vel: np.ndarray,
+                ekran_kilit_hazir: bool = False) -> dict:
         """
         Tum girdiler ENU (East, North, Up) metre ve m/s cinsindendir.
         Donus: yonlendirme hedefi (east, north, alt), onerilen hava hizi ve ara metrikler.
@@ -224,20 +225,29 @@ class OrantiliSeyruseferGudum:
         hedef_enu_n = float(avci_pos[1] + gudum_dir_xy[1] * ufuk_mesafesi)
         hedef_alt = float(np.clip(onleme_pos[2], self.min_alt, self.max_alt))
 
-        # Surekli oransal hava hizi regülatörü
+        # 2 Asamali Hiz Kontrolu:
+        #   Faz 1 (Ekrana net gelene kadar >55m): Tam gaz kapanma (max_hiz)
+        #   Faz 2 (Ekrana net geldi / <=55m): Kuklanin gercek hiziyla esitle + hafif mesafe duzeltmesi
         baz_hedef_hiz = hedef_hiz if hedef_hiz > 5.0 else 14.0
         if not onde_mi and mesafe_3d < 60.0:
             # Hedefin onune gectiysek en dusuk hiza dusup arkaya dusmesini bekle
             onerilen_hiz = float(self.min_hiz)
-        else:
+            hiz_fazi = "SOLLAMA_FREN"
+        elif ekran_kilit_hazir or mesafe_3d <= 55.0:
             mesafe_farki = mesafe_3d - self.ideal_mesafe_m
-            onerilen_hiz = float(np.clip(baz_hedef_hiz + 0.12 * mesafe_farki, self.min_hiz, self.max_hiz))
+            onerilen_hiz = float(np.clip(baz_hedef_hiz + 0.06 * mesafe_farki, self.min_hiz, self.max_hiz))
+            hiz_fazi = "HIZ_ESIT"
+        else:
+            onerilen_hiz = float(self.max_hiz)
+            hiz_fazi = "YAKLASMA_TAM"
 
         return {
             "wp_east": hedef_enu_e,
             "wp_north": hedef_enu_n,
             "wp_alt": hedef_alt,
             "onerilen_hiz": onerilen_hiz,
+            "hiz_fazi": hiz_fazi,
+            "hedef_hiz_est": baz_hedef_hiz,
             "t_lead": t_lead,
             "omega_los_deg_s": math.degrees(omega_los),
             "pn_sapma_deg": math.degrees(pn_sapma_rad),

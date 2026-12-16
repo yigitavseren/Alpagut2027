@@ -412,9 +412,11 @@ class GazeboPoseAlici:
         self.kilit = threading.Lock()
         self.avci_pose = None   # (pos np.array(3), quat (w,x,y,z))
         self.hedef_pose = None  # (pos np.array(3), quat (w,x,y,z))
+        self.sim_zamani = None
         self.son_guncelleme = None
 
     def _pose_callback(self, msg):
+        sim_t = msg.header.stamp.sec + msg.header.stamp.nsec * 1e-9
         avci_p = None
         hedef_p = None
         for p in msg.pose:
@@ -435,6 +437,8 @@ class GazeboPoseAlici:
                     self.avci_pose = avci_p
                 if hedef_p is not None:
                     self.hedef_pose = hedef_p
+                if sim_t > 0.0:
+                    self.sim_zamani = sim_t
                 self.son_guncelleme = time.time()
 
     def baslat(self):
@@ -453,12 +457,14 @@ class GazeboPoseAlici:
         with self.kilit:
             avci = self.avci_pose
             hedef = self.hedef_pose
+            sim_t = self.sim_zamani
 
         bos = {
             "avci_x": np.nan, "avci_y": np.nan, "avci_z": np.nan,
             "kukla_x": np.nan, "kukla_y": np.nan, "kukla_z": np.nan,
             "gt_dist_m": np.nan, "gt_az_deg": np.nan, "gt_el_deg": np.nan,
-            "gt_proj_u": np.nan, "gt_proj_v": np.nan, "gt_in_fov": 0
+            "gt_proj_u": np.nan, "gt_proj_v": np.nan, "gt_in_fov": 0,
+            "sim_t": sim_t
         }
         if avci is None or hedef is None:
             return bos
@@ -497,7 +503,8 @@ class GazeboPoseAlici:
             "gt_el_deg": el_deg,
             "gt_proj_u": float(proj_u) if not np.isnan(proj_u) else np.nan,
             "gt_proj_v": float(proj_v) if not np.isnan(proj_v) else np.nan,
-            "gt_in_fov": in_fov
+            "gt_in_fov": in_fov,
+            "sim_t": sim_t
         }
 
 
@@ -670,7 +677,7 @@ class AlpagutAvciTakip:
         ey_w = hata_x * math.sin(phi) + hata_y * math.cos(phi)
         return ex_w, ey_w
 
-    def _konum_gudumu_calistir(self, simdiki_zaman, gt):
+    def _konum_gudumu_calistir(self, simdiki_zaman, gt, ekran_kilit_hazir: bool = False):
         """
         Normal Takip (3B Konum + Dogrusal Kalman Filtresi + Orantili Seyrusefer) calistirir.
         Avci ve hedef konumlarini yerel ENU duzleminde birlestirip ArduPlane GUIDED moda waypoint yollar.
@@ -688,11 +695,16 @@ class AlpagutAvciTakip:
                 ref_north_m=ref_n
             )
 
+        # Gazebo RTF < 1 oldugundan sim_t kullanimi gercek hedef hizini korur
+        sim_t = gt.get("sim_t")
+        kf_zaman = float(sim_t) if (self.args.hedef_kaynak == "gazebo" and sim_t is not None) else simdiki_zaman
+
         # Kalman tahmin adimi
         if self.son_kalman_tahmin_zamani is not None:
-            dt_kf = simdiki_zaman - self.son_kalman_tahmin_zamani
-            self.kalman.predict(dt_kf)
-        self.son_kalman_tahmin_zamani = simdiki_zaman
+            dt_kf = kf_zaman - self.son_kalman_tahmin_zamani
+            if dt_kf >= 0.0:
+                self.kalman.predict(dt_kf)
+        self.son_kalman_tahmin_zamani = kf_zaman
 
         # Avci ve hedef konum/hiz kaynaklarini oku
         avci_vel = np.array([self.otopilot.vx_east, self.otopilot.vy_north, self.otopilot.vz_up], dtype=np.float64)
@@ -721,12 +733,18 @@ class AlpagutAvciTakip:
 
         # Olcum guncelleme hiz siniri (orn: 1.0 Hz gercekci yarisma telemetrisi)
         olcum_periyodu = 1.0 / max(0.2, self.args.hedef_hz)
-        if (simdiki_zaman - self.son_hedef_olcum_zamani) >= olcum_periyodu or not self.kalman.baslatildi:
-            self.kalman.update(hedef_olcum_pos, hedef_olcum_vel, t_now=simdiki_zaman)
-            self.son_hedef_olcum_zamani = simdiki_zaman
+        if (kf_zaman - self.son_hedef_olcum_zamani) >= olcum_periyodu or not self.kalman.baslatildi:
+            self.kalman.update(hedef_olcum_pos, hedef_olcum_vel, t_now=kf_zaman)
+            self.son_hedef_olcum_zamani = kf_zaman
 
         kf_state = self.kalman.state
-        gudum = self.pn_gudum.hesapla(avci_pos, avci_vel, kf_state[0:3], kf_state[3:6])
+        gudum = self.pn_gudum.hesapla(
+            avci_pos,
+            avci_vel,
+            kf_state[0:3],
+            kf_state[3:6],
+            ekran_kilit_hazir=ekran_kilit_hazir,
+        )
         self.son_gudum_ozet = gudum
 
         # ArduPlane GUIDED moda waypoint + hiz emri (2 Hz kararli guncelleme)
@@ -892,7 +910,26 @@ class AlpagutAvciTakip:
                     self.pid_pitch.reset()
                     print(f"\n[HIBRIT -> KAMERA] Hedef menzilde ve kamerada (%{hedef_conf*100:.0f})! Ince PID takibe gecildi.")
                 else:
-                    gudum = self._konum_gudumu_calistir(simdiki_zaman, gt)
+                    yolo_kilit_hazir = (
+                        hedef_bulundu
+                        and hedef_kutu is not None
+                        and (hedef_kutu[2] - hedef_kutu[0]) >= 18
+                        and abs(hedef_cx - ekran_cx) <= w * 0.35
+                        and abs(hedef_cy - ekran_cy) <= h * 0.35
+                    )
+                    gt_kilit_hazir = (
+                        self.model is None
+                        and not self.args.oracle
+                        and gt["gt_in_fov"] == 1
+                        and not np.isnan(gt["gt_dist_m"])
+                        and gt["gt_dist_m"] <= 60.0
+                        and not np.isnan(gt["gt_proj_u"])
+                        and abs(gt["gt_proj_u"] - ekran_cx) <= w * 0.35
+                        and abs(gt["gt_proj_v"] - ekran_cy) <= h * 0.35
+                    )
+                    ekran_kilit_hazir = yolo_kilit_hazir or gt_kilit_hazir
+
+                    gudum = self._konum_gudumu_calistir(simdiki_zaman, gt, ekran_kilit_hazir=ekran_kilit_hazir)
                     # Eger kamera da goruyorsa (veya GT FOV icindeyse) piksel hatasini logla
                     if hedef_bulundu:
                         log_err_x = hedef_cx - ekran_cx
@@ -903,7 +940,7 @@ class AlpagutAvciTakip:
                         log_err_y = int(round(gt["gt_proj_v"] - ekran_cy))
                         self.anlik_hata_x, self.anlik_hata_y = log_err_x, log_err_y
                     if gudum is not None:
-                        print(f"[KONUM TAKIP] Mesafe:{gudum['mesafe_3d']:5.1f}m | Lead:{gudum['t_lead']:.2f}s | HizEmir:{gudum['onerilen_hiz']:.1f}m/s | Alt:{self.otopilot.irtifa_agl:.1f}m", end='\r')
+                        print(f"[KONUM TAKIP] Mesafe:{gudum['mesafe_3d']:5.1f}m | Faz:{gudum.get('hiz_fazi', '-')} | Emir:{gudum['onerilen_hiz']:.1f}m/s | Hedef:{gudum.get('hedef_hiz_est', 0.0):.1f}m/s | Alt:{self.otopilot.irtifa_agl:.1f}m", end='\r')
                     else:
                         print(f"[KONUM TAKIP] Hedef konum verisi bekleniyor... Alt:{self.otopilot.irtifa_agl:.1f}m", end='\r')
 
@@ -1156,7 +1193,7 @@ class AlpagutAvciTakip:
         if self.durum == "TAKIP_KONUM":
             go = self.son_gudum_ozet
             if go is not None:
-                cv2.putText(frame, f"Kalman+PN | Lead: {go['t_lead']:.2f}s | LOS: {go['omega_los_deg_s']:+.1f}*/s", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+                cv2.putText(frame, f"Faz: {go.get('hiz_fazi', '-')} | HedefHiz: {go.get('hedef_hiz_est', 0.0):.1f}m/s", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
                 cv2.putText(frame, f"Emir Hiz: {go['onerilen_hiz']:.1f}m/s | Hedef Alt: {go['wp_alt']:.1f}m", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, renk, 1)
             else:
                 cv2.putText(frame, "Kalman Kestirici Hedef Bekliyor...", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 180, 180), 1)
