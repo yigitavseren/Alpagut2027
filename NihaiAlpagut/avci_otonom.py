@@ -373,9 +373,12 @@ class OtopilotYonetici:
 
         # Pitot/airspeed sensoru kapaliysa (ARSPD_TYPE=0) TECS yalnizca TRIM_THROTTLE ile gaz belirler
         if self.arspd_type == 0:
-            oran = (komut_hiz - self.airspeed_min) / max(1.0, self.airspeed_max - self.airspeed_min)
-            # 12 m/s -> %45, 15 m/s -> %58, 20 m/s -> %78 (irtifa sismesi yapmadan ~18.5 m/s)
-            gaz_hedef = float(np.clip(45.0 + oran * (78.0 - 45.0), 42.0, 80.0))
+            # Gercek hava hizi geri beslemeli gaz hesabi (60% -> ~14.2 m/s taban)
+            hiz_hatasi = (komut_hiz - self.hava_hizi) if self.hava_hizi > 3.0 else 0.0
+            gaz_hedef = float(np.clip(
+                60.0 + (komut_hiz - 14.2) * 3.8 + hiz_hatasi * 2.5,
+                46.0, 80.0
+            ))
             if self.son_ayarlanan_gaz is not None:
                 # Yavaslamada ani burun ezmesini onlemek icin gazi yumusak dusur
                 gaz_pct = self.son_ayarlanan_gaz + float(np.clip(gaz_hedef - self.son_ayarlanan_gaz, -5.0, 10.0))
@@ -1325,8 +1328,8 @@ def main():
                         help='2. ucak MAVLink portu (--hedef-kaynak mavlink icin)')
     parser.add_argument('--hedef-hz', type=float, default=1.0,
                         help='Konum guncelleme frekansi Hz (Varsayilan: 1.0 Hz gercekci yarisma telemetrisi)')
-    parser.add_argument('--ideal-mesafe', type=float, default=20.0,
-                        help='Konum takibinde hedeflenen kuyruk takip mesafesi (YOLO & TEKNOFEST >=%5 icin ~20m)')
+    parser.add_argument('--ideal-mesafe', type=float, default=18.0,
+                        help='Konum takibinde hedeflenen kuyruk takip mesafesi (YOLO & TEKNOFEST >=%5 icin ~18m)')
     parser.add_argument('--no-yolo', action='store_true',
                         help='YOLOv8 cikarimini kapatir (konum_takip modunda 20 Hz tam hizli ucus icin)')
 
