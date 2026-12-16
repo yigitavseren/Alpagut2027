@@ -22,5 +22,9 @@ Thumbs.db
 
 # Yapay Zeka Veri Seti ve Modelleri
 siha_dataset/
+gazebo_veriseti/
+karma_veriseti/
 runs/
 *.pt
+*.zip
+*.tar.gz

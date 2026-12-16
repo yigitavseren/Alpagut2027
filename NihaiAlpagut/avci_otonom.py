@@ -720,6 +720,85 @@ class AlpagutAvciTakip:
         self.anlik_cmd_pitch = 0.0
         self.pencere_adi = "Alpagut Avci Otonom Takip"
 
+        # Gazebo Otomatik YOLO Veri Toplama (--veri-topla)
+        self.veri_oturum_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.veri_poz_sayisi = 0
+        self.veri_neg_sayisi = 0
+        self._son_veri_poz_t = None
+        self._son_veri_neg_t = None
+        self._son_veri_u = None
+        self._son_veri_v = None
+        self._son_veri_dist = None
+        if self.args.veri_topla:
+            self._veri_topla_hazirla()
+
+    def _veri_topla_hazirla(self):
+        img_dir = os.path.join(self.args.veri_dizini, "images")
+        lbl_dir = os.path.join(self.args.veri_dizini, "labels")
+        os.makedirs(img_dir, exist_ok=True)
+        os.makedirs(lbl_dir, exist_ok=True)
+        yaml_yolu = os.path.join(self.args.veri_dizini, "data.yaml")
+        if not os.path.exists(yaml_yolu):
+            with open(yaml_yolu, "w", encoding="utf-8") as yf:
+                yf.write("path: .\ntrain: images\nval: images\nnc: 1\nnames: ['0']\n")
+        print(f"[VERI TOPLA] Gazebo otomatik YOLO etiketleme aktif -> {self.args.veri_dizini}")
+
+    def _veri_kaydet(self, frame, gt, fx, w, h, simdiki_zaman, frame_id):
+        """OSD cizilmemis ham kameradan Gazebo GT tabanli YOLO pozitif/negatif karesi kaydeder."""
+        if not self.args.veri_topla or self.durum == "KALKIS":
+            return
+
+        senaryo_temiz = "".join(c if c.isalnum() else "_" for c in str(self.args.senaryo))
+        kok = f"gz_{senaryo_temiz}_{self.veri_oturum_ts}_{frame_id:06d}"
+        img_dir = os.path.join(self.args.veri_dizini, "images")
+        lbl_dir = os.path.join(self.args.veri_dizini, "labels")
+
+        if gt["gt_in_fov"] == 1 and not np.isnan(gt["gt_proj_u"]) and not np.isnan(gt["gt_dist_m"]):
+            dist = float(gt["gt_dist_m"])
+            u = float(gt["gt_proj_u"])
+            v = float(gt["gt_proj_v"])
+            if not (8.0 <= dist <= 85.0 and 12.0 <= u <= (w - 12.0) and 12.0 <= v <= (h - 12.0)):
+                return
+
+            if self._son_veri_poz_t is not None:
+                dt = simdiki_zaman - self._son_veri_poz_t
+                if dt < 0.40:
+                    return
+                duv = math.hypot(u - self._son_veri_u, v - self._son_veri_v)
+                ddist = abs(dist - self._son_veri_dist)
+                if dt < 1.2 and duv < 22.0 and ddist < 2.0:
+                    return
+
+            bw_px = float(np.clip((KUKLA_KANAT_ACIKLIGI_M * fx) / dist * 1.12, 16.0, w * 0.42))
+            bh_px = float(np.clip(bw_px * 0.65, 12.0, h * 0.35))
+            x_c = float(np.clip(u / w, 0.0, 1.0))
+            y_c = float(np.clip(v / h, 0.0, 1.0))
+            bw_n = float(np.clip(bw_px / w, 0.005, 0.45))
+            bh_n = float(np.clip(bh_px / h, 0.005, 0.40))
+
+            cv2.imwrite(os.path.join(img_dir, f"{kok}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            with open(os.path.join(lbl_dir, f"{kok}.txt"), "w", encoding="utf-8") as lf:
+                lf.write(f"0 {x_c:.6f} {y_c:.6f} {bw_n:.6f} {bh_n:.6f}\n")
+
+            self.veri_poz_sayisi += 1
+            self._son_veri_poz_t = simdiki_zaman
+            self._son_veri_u = u
+            self._son_veri_v = v
+            self._son_veri_dist = dist
+
+        elif gt["gt_in_fov"] == 0 and not np.isnan(gt["avci_z"]):
+            # Hedef kadraj disindayken pist/yol/ufuk icin bos etiketli zor negatif kare kaydet
+            if self._son_veri_neg_t is not None and (simdiki_zaman - self._son_veri_neg_t) < 1.2:
+                return
+            if self.veri_neg_sayisi > max(20, int(self.veri_poz_sayisi * 0.35)):
+                return
+
+            cv2.imwrite(os.path.join(img_dir, f"{kok}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            with open(os.path.join(lbl_dir, f"{kok}.txt"), "w", encoding="utf-8") as lf:
+                pass
+            self.veri_neg_sayisi += 1
+            self._son_veri_neg_t = simdiki_zaman
+
     def _hata_derotasyon(self, hata_x, hata_y):
         """Ucak yatis (roll) yaptikca kamera donmesini telafi eder (dunya ufuk ekseni)"""
         if not self.args.derotate:
@@ -1188,8 +1267,9 @@ class AlpagutAvciTakip:
             })
 
             # -------------------------------------------------------------
-            # ADIM 4: OSD & NISANGAH CIZIMI
+            # ADIM 4: HAM VERI KAYDI VE OSD / NISANGAH CIZIMI
             # -------------------------------------------------------------
+            self._veri_kaydet(frame, gt, fx, w, h, simdiki_zaman, frame_id)
             self._ekran_ciz(frame, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, ekran_cx, ekran_cy, gt, infer_ms)
             cv2.imshow(self.pencere_adi, frame)
 
@@ -1301,6 +1381,8 @@ class AlpagutAvciTakip:
         if self.args.ground_test:
             self.otopilot.rc_override_gonder(roll_pwm=1500, pitch_pwm=1500, throttle_pwm=1000, rudder_pwm=1500)
         self.loglayici.kapat()
+        if self.args.veri_topla:
+            print(f"[VERI TOPLA] Toplam {self.veri_poz_sayisi} pozitif + {self.veri_neg_sayisi} negatif kare kaydedildi -> {self.args.veri_dizini}")
         cv2.destroyAllWindows()
         print("[KAPATILDI] Sonlandirildi.")
 
@@ -1348,6 +1430,8 @@ def main():
     # Test modlari
     parser.add_argument('--ground-test', action='store_true', help='Pistte yer taksi testi')
     parser.add_argument('--static-test', action='store_true', help='Statik kamera/kilitlenme testi')
+    parser.add_argument('--veri-topla', action='store_true', help='Ham kameradan otomatik YOLO pozitif/negatif veri seti kaydeder')
+    parser.add_argument('--veri-dizini', type=str, default='gazebo_veriseti', help='Toplanan YOLO veri seti klasoru')
 
     # PID Parametreleri
     parser.add_argument('--kp-roll', type=float, default=0.50, help='Roll P')
