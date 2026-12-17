@@ -390,7 +390,7 @@ class OtopilotYonetici:
             hiz_hatasi = (komut_hiz - self.hava_hizi) if self.hava_hizi > 3.0 else 0.0
             gaz_hedef = float(np.clip(
                 60.0 + (komut_hiz - 14.2) * 3.8 + hiz_hatasi * 2.5,
-                46.0, 80.0
+                46.0, 88.0
             ))
             if self.son_ayarlanan_gaz is not None:
                 # Yavaslamada ani burun ezmesini onlemek icin gazi yumusak dusur
@@ -421,6 +421,11 @@ class OtopilotYonetici:
                 self.master.target_system, self.master.target_component,
                 b'THR_MAX', 90.0, mavutil.mavlink.MAV_PARAM_TYPE_REAL32
             )
+            self.master.mav.param_set_send(
+                self.master.target_system, self.master.target_component,
+                b'AIRSPEED_MAX', 22.0, mavutil.mavlink.MAV_PARAM_TYPE_REAL32
+            )
+            self.airspeed_max = max(self.airspeed_max, 22.0)
 
 
 # ==============================================================================

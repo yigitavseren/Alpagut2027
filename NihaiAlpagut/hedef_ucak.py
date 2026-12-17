@@ -32,10 +32,11 @@ def rota_olustur(mode: str, target_alt: float):
 
 
 class IkinciUcakOtopilot:
-    def __init__(self, conn_str: str, target_alt: float = 45.0, mode: str = "hipodrom"):
+    def __init__(self, conn_str: str, target_alt: float = 45.0, mode: str = "hipodrom", trim_throttle: float = 56.0):
         self.conn_str = conn_str
         self.target_alt = target_alt
         self.mode = mode
+        self.trim_throttle = float(trim_throttle)
         self.master = None
 
         self.lat = 0.0
@@ -120,11 +121,27 @@ class IkinciUcakOtopilot:
             time.sleep(0.2)
         return False
 
+    def guided_param_ayarla(self):
+        self.master.mav.param_set_send(
+            self.master.target_system, self.master.target_component,
+            b"LIM_ROLL_CD", 3800, mavutil.mavlink.MAV_PARAM_TYPE_INT32,
+        )
+        self.master.mav.param_set_send(
+            self.master.target_system, self.master.target_component,
+            b"NAVL1_PERIOD", 13.0, mavutil.mavlink.MAV_PARAM_TYPE_REAL32,
+        )
+        # Kukla benzeri gercekci ~15-16 m/s seyir hizi (avcinin 20-22 m/s yetisebilmesi icin)
+        self.master.mav.param_set_send(
+            self.master.target_system, self.master.target_component,
+            b"TRIM_THROTTLE", float(self.trim_throttle), mavutil.mavlink.MAV_PARAM_TYPE_REAL32,
+        )
+
     def kalkis_yap(self):
         self.telemetri_guncelle()
         if self.alt_agl >= 22.0 and self.airspeed >= 8.0:
             print(f"[HEDEF-2] Zaten havada ({self.alt_agl:.1f}m), dogrudan GUIDED rotaya geciliyor.")
             self.mod_degistir("GUIDED")
+            self.guided_param_ayarla()
             return
 
         print(f"[HEDEF-2] TAKEOFF baslatiliyor (Hedef: {self.target_alt:.1f}m)...")
@@ -160,14 +177,7 @@ class IkinciUcakOtopilot:
 
         print(f"\n[HEDEF-2] Guvenli irtifa ({self.alt_agl:.1f}m), GUIDED {self.mode.upper()} rotasi aktif!")
         self.mod_degistir("GUIDED")
-        self.master.mav.param_set_send(
-            self.master.target_system, self.master.target_component,
-            b"LIM_ROLL_CD", 3800, mavutil.mavlink.MAV_PARAM_TYPE_INT32,
-        )
-        self.master.mav.param_set_send(
-            self.master.target_system, self.master.target_component,
-            b"NAVL1_PERIOD", 13.0, mavutil.mavlink.MAV_PARAM_TYPE_REAL32,
-        )
+        self.guided_param_ayarla()
 
     def wp_gonder(self, east_m: float, north_m: float, alt_m: float):
         lat, lon = self.donusturucu.enu_to_latlon(east_m, north_m)
@@ -212,9 +222,10 @@ def main():
     parser.add_argument("--connection", type=str, default="udp:127.0.0.1:14562", help="2. ucak SITL MAVLink portu")
     parser.add_argument("--alt", type=float, default=45.0, help="Devriye irtifasi (metre AGL)")
     parser.add_argument("--mode", type=str, default="hipodrom", choices=["hipodrom", "daire"], help="Devriye rotasi")
+    parser.add_argument("--trim-throttle", type=float, default=56.0, help="2. ucak seyir gazi %% (AIRSPEED_CRUISE ~15-16 m/s)")
     args = parser.parse_args()
 
-    ucak = IkinciUcakOtopilot(conn_str=args.connection, target_alt=args.alt, mode=args.mode)
+    ucak = IkinciUcakOtopilot(conn_str=args.connection, target_alt=args.alt, mode=args.mode, trim_throttle=args.trim_throttle)
     ucak.calistir()
 
 
