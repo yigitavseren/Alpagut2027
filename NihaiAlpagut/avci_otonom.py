@@ -166,6 +166,7 @@ class OtopilotYonetici:
         self.vz_up = 0.0
         self.son_ayarlanan_hiz = None
         self._rel_alt_var = False
+        self._ekf_hazir = False
         self.arspd_type = None
         self.airspeed_min = 12.0
         self.airspeed_max = 20.0
@@ -196,17 +197,18 @@ class OtopilotYonetici:
                 -1
             )
 
-        for _ in range(120):
+        for _ in range(180):
             self.telemetri_guncelle()
             if (
                 self.aktif_mod not in ["BILINMIYOR", "INITIALISING"]
                 and self.arspd_type is not None
                 and self.lat != 0.0
+                and self._ekf_hazir
             ):
                 break
             time.sleep(0.1)
         arspd_bilgi = f"ARSPD_TYPE={int(self.arspd_type)}" if self.arspd_type is not None else "ARSPD_TYPE=?"
-        print(f"[OTOPILOT] Hazir! Mod: {self.aktif_mod} | {arspd_bilgi} | Hiz Araligi: [{self.airspeed_min:.1f}, {self.airspeed_max:.1f}] m/s")
+        print(f"[OTOPILOT] Hazir! Mod: {self.aktif_mod} | EKF:{'OK' if self._ekf_hazir else 'BEKLEDI'} | {arspd_bilgi} | Hiz Araligi: [{self.airspeed_min:.1f}, {self.airspeed_max:.1f}] m/s")
 
     def telemetri_guncelle(self):
         if self.master is None:
@@ -214,7 +216,7 @@ class OtopilotYonetici:
 
         while True:
             msg = self.master.recv_match(
-                type=['VFR_HUD', 'HEARTBEAT', 'GLOBAL_POSITION_INT', 'ATTITUDE', 'PARAM_VALUE'],
+                type=['VFR_HUD', 'HEARTBEAT', 'GLOBAL_POSITION_INT', 'ATTITUDE', 'PARAM_VALUE', 'EKF_STATUS_REPORT'],
                 blocking=False
             )
             if msg is None:
@@ -260,6 +262,10 @@ class OtopilotYonetici:
                     self.airspeed_max = pval
                 elif pid == 'TRIM_THROTTLE' and 20.0 <= pval <= 95.0 and self.son_ayarlanan_gaz is None:
                     self.baz_trim_throttle = pval
+            elif msg_type == 'EKF_STATUS_REPORT':
+                # Attitude + Horiz/Vert Vel + Rel/Abs Pos (0x1F) hazir olunca EKF origin oturmustur
+                if (int(msg.flags) & 0x1F) == 0x1F:
+                    self._ekf_hazir = True
 
     def mod_degistir(self, yeni_mod, zaman_asimi=6.0):
         if self.master is None:
@@ -1495,8 +1501,8 @@ def main():
                         help='2. ucak MAVLink portu (--hedef-kaynak mavlink icin)')
     parser.add_argument('--hedef-hz', type=float, default=1.0,
                         help='Konum guncelleme frekansi Hz (Varsayilan: 1.0 Hz gercekci yarisma telemetrisi)')
-    parser.add_argument('--ideal-mesafe', type=float, default=16.0,
-                        help='Konum takibinde hedeflenen kuyruk takip mesafesi (HFOV=1.10 TEKNOFEST >=%6 icin ~16m)')
+    parser.add_argument('--ideal-mesafe', type=float, default=20.0,
+                        help='Konum takibinde hedeflenen kuyruk takip mesafesi (yeni best.pt & viraj dengesi ~20m)')
     parser.add_argument('--no-yolo', action='store_true',
                         help='YOLOv8 cikarimini kapatir (konum_takip modunda 20 Hz tam hizli ucus icin)')
     parser.add_argument('--sync-yolo', action='store_true',

@@ -157,8 +157,8 @@ class OrantiliSeyruseferGudum:
     Sabit 'lookahead' yerine yaklasma mesafesine gore t_lead hesaplar ve GUIDED modun
     loiter dongusune girmemesi icin ufuk projeksiyonlu yonlendirme uretir.
     """
-    def __init__(self, pn_kazanc=2.8, ideal_mesafe_m=16.0, min_alt=16.0, max_alt=95.0,
-                 min_hiz=12.0, max_hiz=20.0, irtifa_ofset_m=-1.0):
+    def __init__(self, pn_kazanc=2.8, ideal_mesafe_m=20.0, min_alt=16.0, max_alt=95.0,
+                 min_hiz=12.0, max_hiz=20.0, irtifa_ofset_m=0.0):
         self.pn_kazanc = pn_kazanc
         self.ideal_mesafe_m = ideal_mesafe_m
         self.min_alt = min_alt
@@ -224,17 +224,17 @@ class OrantiliSeyruseferGudum:
         ufuk_mesafesi = max(150.0, mesafe_xy + 55.0)
         hedef_enu_e = float(avci_pos[0] + gudum_dir_xy[0] * ufuk_mesafesi)
         hedef_enu_n = float(avci_pos[1] + gudum_dir_xy[1] * ufuk_mesafesi)
-        alt_ofset = self.irtifa_ofset_m if onleme_pos[2] >= 25.0 else 0.0
-        hedef_alt = float(np.clip(onleme_pos[2] + alt_ofset, self.min_alt, self.max_alt))
+        alt_ofset = self.irtifa_ofset_m if hedef_pos[2] >= 25.0 else 0.0
+        hedef_alt = float(np.clip(hedef_pos[2] + alt_ofset, self.min_alt, self.max_alt))
 
         # 3 Asamali Hiz & Kilitlenme Kontrolu:
         #   Faz 1 (IRTIFA_ESITLE): Irtifa farki > 4.5m ise once guvenli tirmanis hiziyla hedef irtifaya cik
-        #   Faz 2 (YAKLASMA_TAM): Hedef >=40m veya dikdortgende yeterince buyuk degilken tam gaz yaklas
-        #   Faz 3 (HIZ_ESIT): 40m altinda frenleyip 20m'de kuklanin hiziyla yumusak esitle
+        #   Faz 2 (YAKLASMA_TAM): Hedef >=34m iken tam gaz yaklas
+        #   Faz 3 (HIZ_ESIT): 34m altinda frenleyip 20m'de kuklanin hiziyla yumusak esitle
         baz_hedef_hiz = hedef_hiz if hedef_hiz > 5.0 else 14.0
         irtifa_farki = float(hedef_alt - avci_pos[2])
         irtifa_tamam = (abs(irtifa_farki) <= 4.5)
-        fren_mesafesi = max(self.ideal_mesafe_m + 10.0, 26.0)
+        fren_mesafesi = max(self.ideal_mesafe_m + 14.0, 34.0)
 
         if not onde_mi and mesafe_3d < max(45.0, self.ideal_mesafe_m + 18.0):
             onerilen_hiz = float(self.min_hiz)
