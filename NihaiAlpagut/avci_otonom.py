@@ -761,7 +761,10 @@ class AlpagutAvciTakip:
 
         self.otopilot = OtopilotYonetici(baglanti_adresi=self.args.connection)
         self.kamera = GazeboKameraAlici(topic=self.args.camera_topic)
-        self.gt_pose = GazeboPoseAlici()
+        hedef_model_adi = self.args.hedef_model or (
+            "mini_talon_vtail_2" if self.args.hedef_kaynak == "mavlink" else "kukla"
+        )
+        self.gt_pose = GazeboPoseAlici(hedef_model=hedef_model_adi)
         self.loglayici = UcusLoglayici(args)
 
         self.async_yolo = None
@@ -922,9 +925,9 @@ class AlpagutAvciTakip:
                 ref_north_m=ref_n
             )
 
-        # Gazebo RTF < 1 oldugundan sim_t kullanimi gercek hedef hizini korur
+        # Gazebo RTF < 1 oldugundan sim_t kullanimi gercek hedef hizini korur (mavlink + gazebo ikisinde de)
         sim_t = gt.get("sim_t")
-        kf_zaman = float(sim_t) if (self.args.hedef_kaynak == "gazebo" and sim_t is not None) else simdiki_zaman
+        kf_zaman = float(sim_t) if (sim_t is not None) else simdiki_zaman
 
         # Kalman tahmin adimi
         if self.son_kalman_tahmin_zamani is not None:
@@ -1499,6 +1502,8 @@ def main():
                         help="Konum takibinde hedef veri kaynagi: 'gazebo' (kukla) veya 'mavlink' (2. SITL)")
     parser.add_argument('--hedef-port', type=str, default='udp:127.0.0.1:14561',
                         help='2. ucak MAVLink portu (--hedef-kaynak mavlink icin)')
+    parser.add_argument('--hedef-model', type=str, default=None,
+                        help='Gazebo GT hedef model adi (otomatik: mavlink->mini_talon_vtail_2, gazebo->kukla)')
     parser.add_argument('--hedef-hz', type=float, default=1.0,
                         help='Konum guncelleme frekansi Hz (Varsayilan: 1.0 Hz gercekci yarisma telemetrisi)')
     parser.add_argument('--ideal-mesafe', type=float, default=20.0,
