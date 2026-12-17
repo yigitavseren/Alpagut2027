@@ -559,6 +559,84 @@ class GazeboPoseAlici:
         }
 
 
+class AsenkronYoloAlgilayici:
+    """YOLOv8 cikarimini ayri is parcaciginda calistirarak kamera ve gudum dongusunu 20+ FPS akici tutar."""
+    def __init__(self, model, imgsz=640, conf=0.20):
+        self.model = model
+        self.imgsz = imgsz
+        self.conf = conf
+        self._kilit = threading.Lock()
+        self._event = threading.Event()
+        self._calisiyor = False
+        self._bekleyen = None
+        self._sonuc = (False, None, None, None, 0.0, 0.0, 0.0)
+        self._thread = None
+
+    @staticmethod
+    def kutu_suz(results, w, h):
+        best_conf = -1.0
+        bulundu, kutu, cx, cy, conf = False, None, None, None, 0.0
+        for r in results:
+            for box in r.boxes:
+                c = float(box.conf[0])
+                x1, y1, x2, y2 = map(int, box.xyxy[0])
+                bw_box = max(1, x2 - x1)
+                bh_box = max(1, y2 - y1)
+                # Fiziksel ucak boyut siniri: pist/yol gibi dev yanlis alarmlari ele
+                if bw_box > (w * 0.45) or bh_box > (h * 0.45) or (bw_box * bh_box) > (w * h * 0.20):
+                    continue
+                if c > best_conf:
+                    best_conf = c
+                    cx = (x1 + x2) // 2
+                    cy = (y1 + y2) // 2
+                    kutu = (x1, y1, x2, y2)
+                    conf = c
+                    bulundu = True
+        return bulundu, kutu, cx, cy, conf
+
+    def baslat(self):
+        if self.model is None or self._calisiyor:
+            return
+        self._calisiyor = True
+        self._thread = threading.Thread(target=self._worker, daemon=True)
+        self._thread.start()
+
+    def durdur(self):
+        self._calisiyor = False
+        self._event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+
+    def kare_gonder(self, frame):
+        with self._kilit:
+            self._bekleyen = frame.copy()
+        self._event.set()
+
+    def sonuc_al(self, maks_yas_s=0.75):
+        with self._kilit:
+            bulundu, kutu, cx, cy, conf, infer_ms, sonuc_t = self._sonuc
+        if sonuc_t <= 0.0 or (time.time() - sonuc_t) > maks_yas_s:
+            return False, None, None, None, 0.0, infer_ms
+        return bulundu, kutu, cx, cy, conf, infer_ms
+
+    def _worker(self):
+        while self._calisiyor:
+            self._event.wait(timeout=0.05)
+            with self._kilit:
+                kare = self._bekleyen
+                self._bekleyen = None
+            self._event.clear()
+            if kare is None:
+                continue
+            h, w, _ = kare.shape
+            t0 = time.perf_counter()
+            results = self.model(kare, imgsz=self.imgsz, conf=self.conf, verbose=False)
+            bulundu, kutu, cx, cy, conf = self.kutu_suz(results, w, h)
+            infer_ms = (time.perf_counter() - t0) * 1000.0
+            with self._kilit:
+                self._sonuc = (bulundu, kutu, cx, cy, conf, infer_ms, time.time())
+
+
 # ==============================================================================
 # 4. UCUS LOGLAMA ALTYAPISI (Bolum 2 a-d)
 # ==============================================================================
@@ -673,14 +751,19 @@ class AlpagutAvciTakip:
         self.gt_pose = GazeboPoseAlici()
         self.loglayici = UcusLoglayici(args)
 
+        self.async_yolo = None
         if not self.args.oracle and not self.args.no_yolo:
             if not torch.cuda.is_available():
-                torch.set_num_threads(4)
+                torch.set_num_threads(3)
             print(f"[YOLO] Model yukleniyor: {self.args.model} ...")
             self.model = YOLO(self.args.model)
             # Ilk kare JIT gecikmesini (7s sicramayi) onlemek icin on isinma
             self.model(np.zeros((720, 1280, 3), dtype=np.uint8), imgsz=self.args.imgsz, conf=self.args.conf, verbose=False)
-            print("[YOLO] Model hazir ve isindi.")
+            if not self.args.sync_yolo:
+                self.async_yolo = AsenkronYoloAlgilayici(self.model, imgsz=self.args.imgsz, conf=self.args.conf)
+                print("[YOLO] Model hazir (Asenkron 20+ FPS modu aktif).")
+            else:
+                print("[YOLO] Model hazir ve isindi (Senkron mod).")
         elif self.args.oracle:
             self.model = None
             print("[ORACLE MODU] Kahin baz yontem aktif (Gazebo GT hedef izdusumu kullaniliyor).")
@@ -903,6 +986,8 @@ class AlpagutAvciTakip:
         if not self.kamera.baslat():
             print("[HATA] Kamera baslatilamadi, cikiliyor.")
             return
+        if self.async_yolo is not None:
+            self.async_yolo.baslat()
 
         # Mod ayari
         if self.args.static_test:
@@ -964,6 +1049,7 @@ class AlpagutAvciTakip:
             hedef_cx, hedef_cy = None, None
             hedef_conf = 0.0
             est_dist_m = np.nan
+            infer_ms = 0.0
 
             if self.args.oracle:
                 if gt["gt_in_fov"] == 1 and not np.isnan(gt["gt_proj_u"]):
@@ -973,28 +1059,15 @@ class AlpagutAvciTakip:
                     hedef_kutu = (hedef_cx - kutu_r, hedef_cy - kutu_r // 2, hedef_cx + kutu_r, hedef_cy + kutu_r // 2)
                     hedef_conf = 1.0
                     hedef_bulundu = True
+            elif self.async_yolo is not None:
+                self.async_yolo.kare_gonder(frame)
+                hedef_bulundu, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, infer_ms = self.async_yolo.sonuc_al()
             elif self.model is not None:
                 results = self.model(frame, imgsz=self.args.imgsz, conf=self.args.conf, verbose=False)
-                # En yuksek guven skorlu gecerli (yol/zemin dev kutusu olmayan) hedefi sec
-                best_conf = -1.0
-                for r in results:
-                    for box in r.boxes:
-                        c = float(box.conf[0])
-                        x1, y1, x2, y2 = map(int, box.xyxy[0])
-                        bw_box = max(1, x2 - x1)
-                        bh_box = max(1, y2 - y1)
-                        # Fiziksel ucak boyut siniri: pist/yol gibi dev yanlis alarmlari ele
-                        if bw_box > (w * 0.45) or bh_box > (h * 0.45) or (bw_box * bh_box) > (w * h * 0.20):
-                            continue
-                        if c > best_conf:
-                            best_conf = c
-                            hedef_cx = (x1 + x2) // 2
-                            hedef_cy = (y1 + y2) // 2
-                            hedef_kutu = (x1, y1, x2, y2)
-                            hedef_conf = c
-                            hedef_bulundu = True
-
-            infer_ms = (time.perf_counter() - t_inf0) * 1000.0
+                hedef_bulundu, hedef_kutu, hedef_cx, hedef_cy, hedef_conf = AsenkronYoloAlgilayici.kutu_suz(results, w, h)
+                infer_ms = (time.perf_counter() - t_inf0) * 1000.0
+            else:
+                infer_ms = 0.0
 
             if hedef_bulundu and hedef_kutu is not None:
                 self.son_gorulme_zamani = simdiki_zaman
@@ -1372,6 +1445,8 @@ class AlpagutAvciTakip:
 
     def kapat(self):
         print("\n[KAPATILIYOR] Sistem guvenle sonlandiriliyor...")
+        if self.async_yolo is not None:
+            self.async_yolo.durdur()
         if self.otopilot.master is not None and self.otopilot.arspd_type == 0 and self.otopilot.son_ayarlanan_gaz is not None:
             self.otopilot.master.mav.param_set_send(
                 self.otopilot.master.target_system,
@@ -1395,7 +1470,7 @@ def main():
     parser.add_argument('--connection', type=str, default='udp:127.0.0.1:14551', help='PyMAVLink portu')
     parser.add_argument('--camera-topic', type=str, default='/camera', help='Gazebo kamera topic')
     parser.add_argument('--model', type=str, default='best.pt', help='YOLOv8 model dosyasi')
-    parser.add_argument('--conf', type=float, default=0.10, help='YOLO guven esigi')
+    parser.add_argument('--conf', type=float, default=0.20, help='YOLO guven esigi')
     parser.add_argument('--imgsz', type=int, default=640, help='YOLO cikarim boyutu')
     parser.add_argument('--target-alt', type=float, default=32.0, help='Kalkis irtifasi (metre AGL)')
     parser.add_argument('--cruise-thrust', type=float, default=0.60, help='Seyir gazi (0.0 - 1.0)')
@@ -1416,6 +1491,8 @@ def main():
                         help='Konum takibinde hedeflenen kuyruk takip mesafesi (HFOV=1.10 TEKNOFEST >=%6 icin ~16m)')
     parser.add_argument('--no-yolo', action='store_true',
                         help='YOLOv8 cikarimini kapatir (konum_takip modunda 20 Hz tam hizli ucus icin)')
+    parser.add_argument('--sync-yolo', action='store_true',
+                        help='YOLO cikarimini ana dongude senkron (bloklamali) calistirir')
 
     # Senaryo ve Loglama Meta Parametreleri
     parser.add_argument('--senaryo', type=str, default='hipodrom', help='Ucus senaryosu adi (hipodrom, kacis, rastgele, statik)')
