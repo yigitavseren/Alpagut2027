@@ -165,6 +165,7 @@ class OtopilotYonetici:
         self.vy_north = 0.0
         self.vz_up = 0.0
         self.son_ayarlanan_hiz = None
+        self._rel_alt_var = False
         self.arspd_type = None
         self.airspeed_min = 12.0
         self.airspeed_max = 20.0
@@ -195,11 +196,15 @@ class OtopilotYonetici:
                 -1
             )
 
-        for _ in range(25):
+        for _ in range(120):
             self.telemetri_guncelle()
-            if self.aktif_mod not in ["BILINMIYOR", "INITIALISING"] and self.arspd_type is not None:
+            if (
+                self.aktif_mod not in ["BILINMIYOR", "INITIALISING"]
+                and self.arspd_type is not None
+                and self.lat != 0.0
+            ):
                 break
-            time.sleep(0.08)
+            time.sleep(0.1)
         arspd_bilgi = f"ARSPD_TYPE={int(self.arspd_type)}" if self.arspd_type is not None else "ARSPD_TYPE=?"
         print(f"[OTOPILOT] Hazir! Mod: {self.aktif_mod} | {arspd_bilgi} | Hiz Araligi: [{self.airspeed_min:.1f}, {self.airspeed_max:.1f}] m/s")
 
@@ -218,13 +223,15 @@ class OtopilotYonetici:
             msg_type = msg.get_type()
             if msg_type == 'VFR_HUD':
                 self.irtifa_asl = msg.alt
-                if self.baslangic_irtifa is None and msg.alt > 0:
-                    self.baslangic_irtifa = msg.alt
-                if self.baslangic_irtifa is not None:
-                    self.irtifa_agl = max(0.0, self.irtifa_asl - self.baslangic_irtifa)
+                if not self._rel_alt_var and self.aktif_mod not in ("BILINMIYOR", "INITIALISING"):
+                    if self.baslangic_irtifa is None and msg.alt > 0:
+                        self.baslangic_irtifa = msg.alt
+                    if self.baslangic_irtifa is not None:
+                        self.irtifa_agl = max(0.0, self.irtifa_asl - self.baslangic_irtifa)
                 self.hava_hizi = msg.airspeed
                 self.pusula = msg.heading
             elif msg_type == 'GLOBAL_POSITION_INT':
+                self._rel_alt_var = True
                 self.irtifa_agl = max(0.0, msg.relative_alt / 1000.0)
                 self.lat = msg.lat / 1e7
                 self.lon = msg.lon / 1e7
@@ -1091,7 +1098,8 @@ class AlpagutAvciTakip:
             # ADIM 2: DURUM MAKINESI VE AERODINAMIK KONTROL YONETIMI
             # -------------------------------------------------------------
             if self.durum == "KALKIS":
-                if self.otopilot.irtifa_agl >= 22.0:
+                gz_kalkti = np.isnan(gt["avci_z"]) or (gt["avci_z"] >= 18.0)
+                if self.otopilot.irtifa_agl >= 22.0 and self.otopilot.hava_hizi >= 8.0 and gz_kalkti:
                     print(f"\n[KALKIS TAMAMLANDI] Guvenli irtifaya ulasildi ({self.otopilot.irtifa_agl:.1f}m)!")
                     self.otopilot.mod_degistir('GUIDED')
                     if self.args.gudum == "konum_takip":
