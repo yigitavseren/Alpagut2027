@@ -707,7 +707,8 @@ class UcusLoglayici:
             "hfov_rad": KAMERA_HFOV_RAD,
             "derotate": bool(args.derotate),
             "oracle_gt": bool(args.oracle),
-            "komut_tutma_s": 0.85,
+            "kalman": not bool(args.no_kalman),
+            "komut_tutma_s": float(args.komut_tutma),
             "pid_kazanclar": {
                 "kp_roll": args.kp_roll, "ki_roll": args.ki_roll, "kd_roll": args.kd_roll,
                 "kp_pitch": args.kp_pitch, "ki_pitch": args.ki_pitch, "kd_pitch": args.kd_pitch
@@ -805,13 +806,14 @@ class AlpagutAvciTakip:
         self.son_wp_zamani = 0.0
         self.son_hedef_olcum_zamani = 0.0
         self.son_kalman_tahmin_zamani = None
+        self.son_ham_pos = None
         self.son_gudum_ozet = None
 
         # Durum Yonetimi
         self.durum = "BASLANGIC"
         self.son_gorulme_zamani = None
         self.hedef_kayip_esigi = 1.5   # 1.5s sonra aramaya don
-        self.komut_tutma_esigi = 0.85  # Ilk 0.85s son komutu koru (Command Hold)
+        self.komut_tutma_esigi = float(self.args.komut_tutma)  # Varsayilan 0.85s (P90 ~0.8-0.9s)
         self.calisiyor = True
 
         # Telemetri & OSD
@@ -969,16 +971,25 @@ class AlpagutAvciTakip:
 
         # Olcum guncelleme hiz siniri (orn: 1.0 Hz gercekci yarisma telemetrisi)
         olcum_periyodu = 1.0 / max(0.2, self.args.hedef_hz)
-        if (kf_zaman - self.son_hedef_olcum_zamani) >= olcum_periyodu or not self.kalman.baslatildi:
-            self.kalman.update(hedef_olcum_pos, hedef_olcum_vel, t_now=kf_zaman)
-            self.son_hedef_olcum_zamani = kf_zaman
+        if self.args.no_kalman:
+            if (kf_zaman - self.son_hedef_olcum_zamani) >= olcum_periyodu or self.son_ham_pos is None:
+                self.son_ham_pos = hedef_olcum_pos.copy()
+                self.son_hedef_olcum_zamani = kf_zaman
+            hedef_kestirim_pos = self.son_ham_pos
+            hedef_kestirim_vel = np.zeros(3, dtype=np.float64)
+        else:
+            if (kf_zaman - self.son_hedef_olcum_zamani) >= olcum_periyodu or not self.kalman.baslatildi:
+                self.kalman.update(hedef_olcum_pos, hedef_olcum_vel, t_now=kf_zaman)
+                self.son_hedef_olcum_zamani = kf_zaman
+            kf_state = self.kalman.state
+            hedef_kestirim_pos = kf_state[0:3]
+            hedef_kestirim_vel = kf_state[3:6]
 
-        kf_state = self.kalman.state
         gudum = self.pn_gudum.hesapla(
             avci_pos,
             avci_vel,
-            kf_state[0:3],
-            kf_state[3:6],
+            hedef_kestirim_pos,
+            hedef_kestirim_vel,
             ekran_kilit_hazir=ekran_kilit_hazir,
         )
         self.son_gudum_ozet = gudum
@@ -1535,6 +1546,8 @@ def main():
     parser.add_argument('--ruzgar', type=str, default='yok', help='Ruzgar profili etiketi (or: yok, hafif_5ms)')
     parser.add_argument('--derotate', action='store_true', help='Yatis acisina gore piksel hatasi derotasyonunu aktif eder')
     parser.add_argument('--oracle', action='store_true', help='Kahin baz yontem: YOLO yerine Gazebo GT izdusumunu kullanir')
+    parser.add_argument('--no-kalman', action='store_true', help='Ablasyon: Kalman tahmini yerine ham 1 Hz konumu kullanir')
+    parser.add_argument('--komut-tutma', type=float, default=0.85, help='Ablasyon: Komut tutma suresi (sn), 0.0=kapali')
 
     # Pencere Boyutlandirma
     parser.add_argument('--win-w', type=int, default=800, help='Kamera pencere genisligi (piksel)')
