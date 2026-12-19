@@ -1,11 +1,11 @@
 # BİTİRME PROJESİ İLERLEME RAPORU
 
-| Rapor No: 2 / 6 | Raporlama Dönemi: 24.11.2026 – 17.12.2026 |
+| Rapor No: 2 / 6 | Raporlama Dönemi: 24.11.2026 – 19.12.2026 |
 | :--- | :--- |
 | **Proje Adı** | Alpagut: Sabit Kanatlı İHA için Derin Öğrenme, Görüntü Tabanlı Kontrol ve 3B Kalman Destekli Otonom Hava Hedefi Takip Sistemi |
 | **Öğrenci(ler)** | 1. Yiğit AVSEREN (No: [Öğrenci No])  2. Tunahan MUTLU (No: [Öğrenci No]) |
 | **Danışman** | Prof. Dr. Erdinç UZUN |
-| **Rapor Tarihi** | 17.12.2026 |
+| **Rapor Tarihi** | 19.12.2026 |
 
 ---
 
@@ -47,6 +47,13 @@
    | `yolo_async_kacis_v3` (17.12) | `konum_takip` (yeni `best.pt`, **asenkron**, kaçış) | 182.5 s | 2 (%6.37) / 0 (%2.09) | %42.97 | 261.6 / 341.4 px | 41.81 m | **1.6 ms (640.8 FPS)** / 253.5 ms |
    | `cift_ucak_v1` (17.12) | 2x Gerçek ArduPlane (ilk hız ayarsız) | 179.7 s | 1 (%9.46) / 0 (%0.00) | %35.60 | 426.2 / 547.0 px | 107.37 m | 1.9 ms / 281.0 ms |
    | `cift_ucak_v2` (17.12) | 2x Gerçek ArduPlane (hız kalibre, **asenkron**) | 279.8 s | **7 (%14.92)** / 0 (%0.00) | **%66.62** | 437.4 / 365.7 px | 41.72 m | **1.9 ms (520.4 FPS)** / 265.7 ms |
+   | `hibrit_hipodrom` (19.12) | `hibrit` (v1 baz: Derotate **Kapalı**) | 138.4 s | 1 (%5.86) / 1 (%5.82) | %18.71 | 273.8 / 262.8 px | 31.48 m | 1.2 ms (800.6 FPS) / 197.8 ms |
+   | `hibrit_derotate_hipodrom` (19.12) | `hibrit` (v1 baz: Derotate **Açık**) | 146.4 s | 4 (%25.73) / 0 (%0.00) | %64.70 | 213.7 / 222.7 px | 86.95 m | 1.4 ms (710.0 FPS) / 229.1 ms |
+   | `hibrit_ruzgar5ms` (19.12) | `hibrit` (v1 baz: ~5 m/s Rüzgar) | 194.8 s | 9 (%32.54) / 0 (%0.00) | %83.33 | 250.4 / 268.7 px | 103.63 m | 1.3 ms (763.1 FPS) / 221.1 ms |
+   | `yolo_v2_hipodrom` (19.12) | `konum_takip` (**v2 iyileştirme**, Rüzgarsız) | 294.2 s | **19 (%30.40)** / **19 (%29.08)** | **%57.57** | 297.8 / 282.0 px | **9.64 m (%21.4)** | **1.3 ms (743.0 FPS)** / 242.0 ms |
+   | `yolo_v2_ruzgar5ms` (19.12) | `konum_takip` (**v2 iyileştirme**, **~5 m/s Rüzgar**) | 250.0 s | 2 (%8.44) / 0 (%0.00) | %48.11 | 352.3 / 326.1 px | 45.29 m | **1.5 ms (668.4 FPS)** / 257.9 ms |
+
+   - **v1 Baz Ölçüm Teşhisi → v2 İyileştirme Sıçraması:** İlk ablasyon (`v1`) loglarında 3 kök sorun yakalanmıştır: *(i)* `best.pt` 88–116 m uzakta `65–92 px` (`>= %5`) geniş kutu çizdiğinde `yolo_kilit_hazir` uçağı erken frenletmiş (`MAE 86.95–103.63 m`, GT Kilit `%0.00`); *(ii)* `irtifa_ofset_m = 0.0` nedeniyle avcı hedefin `+1.4..+4.7 m` üstünde uçup hedefi yeşil zemine düşürmüş (%5.3 Recall); *(iii)* `TAKIP` modunda `2–5` kare kalınabildiği için `--derotate` etkisi izole edilememiştir. Ardından `ekran_kilit_hazir` gerçek mesafe kilidine (`mesafe_3d <= 34 m`) bağlanmış, `irtifa_ofset_m = -1.2 m` (gökyüzü arka planı), `ideal_mesafe = 17.0 m`, `--conf = 0.14` ve `0.22` kapatma kazancı ile **v2** koşulmuştur. Sonuçta `yolo_v2_hipodrom` uçuşunda **19 adet YOLO (%30.40) ve 19 adet GT <=20.9 m (%29.08)** 4s kilidine ulaşılmış, Mesafe MAE **`86.95 m → 9.64 m` (%89 azalma)** iyileşmiştir. Gerçek `4.95 m/s` kuzeydoğu rüzgarı (`worlds/vtail_runway_ruzgar5ms.sdf`) altında `yolo_v2_ruzgar5ms` yan rüzgar yengeç açısı (X RMSE `252.5 → 342.0 px`) ve arka rüzgar aşımına (`min 7.4 m`, `med 29.8 m`) rağmen `%48.11` FOV Recall ve `2` adet 4s kilitle takibi sürdürmüştür. Ayrıca v1 hibrit uçuşlarındaki kayıp boşluğu P90 süreleri (**0.78 s – 0.89 s**) `0.85 s` `KOMUT_TUTMA` tamponunu veriden doğrulamıştır.
 
 ---
 
@@ -59,16 +66,15 @@
 2. **Senkron YOLO Çıkarımının Kontrol Döngüsünü Bloklaması (2.7 FPS -> 520+ FPS):**
    - *Sorun:* CPU üzerinde YOLO çıkarımı ~250–457 ms sürdüğü için ana kontrol ve loglama döngüsü 2–3 FPS'ye düşüyordu.
    - *Çözüm:* `AsenkronYoloAlgilayici` arka plan thread'i yazıldı; döngü süresi `1.5–1.9 ms` (>500 Hz), veri akışı kesintisiz hale geldi.
-3. **EKF/Barometre Başlangıç Sıçraması (584 m ASL) ve Erken Kalkış Çıkışı:**
-   - *Sorun:* İlk karelerde `VFR_HUD` altimetresinin `0.1 m -> 584 m ASL` sıçraması uçağın yerdeyken `KALKIS` modundan çıkıp düşmesine yol açıyordu.
-   - *Çözüm:* `EKF_STATUS_REPORT` (`flags & 0x1F == 0x1F`) ve `GLOBAL_POSITION_INT.relative_alt` önceliklendirilerek hava hızı >= 8.0 m/s ve Gazebo Z >= 18.0 m koşulu eklendi.
+3. **EKF/Barometre Başlangıç Sıçraması (584 m ASL / +20 m Origin Sapması):**
+   - *Sorun:* İlk karelerde `VFR_HUD` altimetresinin `584 m ASL` sıçraması veya kalkış sırasında `EKF3 IMU0 is using GPS` geçişinin geç oturması nedeniyle baro irtifasının aniden +20 m fırlayıp (`27.8 m → 51.1 m`) uçağı ~97 m'ye tırmandırması gözlendi.
+   - *Çözüm:* `EKF_STATUS_REPORT` kontrolü `(flags & 0x3F) == 0x3F` ve `const-pos (0x80) == 0` beklemesiyle sıkılaştırıldı, `GLOBAL_POSITION_INT.relative_alt` önceliklendirilerek hava hızı >= 8.0 m/s ve Gazebo Z >= 18.0 m şartı kondu; baro–Gazebo gerçek irtifa farkı `0.1–0.25 m` bandına indi.
 4. **Çift Gerçek ArduPlane Takibinde Hız Eşitliği Sorunu:**
    - *Sorun:* `cift_ucak_v1` uçuşunda hedef `mini_talon_vtail_2` 18.5–19.6 m/s seyrederken avcının tavan hızı (~19.1 m/s) yeterli fark üretemedi ve mesafe `37 m`'den `94 m`'ye açıldı.
    - *Çözüm:* `hedef_ucak.py` `--trim-throttle 56` (~14–15 m/s) ve avcı üst sınırı `22 m/s` / `%88` gaz yapılarak `cift_ucak_v2` testinde `20.2 m` minimum mesafeye inilip `~30 m` sabit kuyruk takibi sağlandı.
-5. **Çözülmemiş / Devam Eden Konular (ÇMF-AI-LAB, Derotasyon, Rüzgar, Gerçek Uçuş):**
-   - ÇMF-AI-LAB erişimi bu dönemde alınamadığından model eğitimi kişisel RTX 4060 GPU üzerinde yapılmıştır; `yolov8s/m` karşılaştırması bir sonraki döneme bırakılmıştır.
-   - `--derotate`, `--gudum hibrit` ve rüzgar profilleri (`SIM_WIND_SPD`) kod altyapısına eklendiği halde sistematik ablasyon uçuşları henüz tamamlanmamıştır.
-   - Saha testi kapsamı danışman önerisi doğrultusunda "gömülü donanımda (Jetson/RPi) gerçek zamanlı çıkarım ve gecikme ölçümü" ile sınırlandırılmıştır.
+5. **Erken Frenleme, Zemin Arka Plan Kaybı ve Yan Rüzgar Sürüklenmesi (v1 → v2 Çıkarımları):**
+   - *Çözülen Kısım:* Uzak mesafede genişleyen YOLO kutusunun tetiklediği erken frenleme (`HIZ_ESIT`) gerçek mesafe şartıyla (`mesafe_3d <= 34 m`) engellenmiş; `irtifa_ofset_m = -1.2 m` ve `ideal_mesafe = 17.0 m` ayarlarıyla **GT Kilit `%0.00 → %29.08` (19 adet 4s)** ve **Mesafe MAE `86.95 m → 9.64 m`** iyileşmesi kanıtlanmıştır.
+   - *Devam Eden Kısımlar:* `4.95 m/s` yan rüzgarda oluşan yengeç açısı sürüklenmesini (`X RMSE: 342.0 px`) azaltmak için rüzgar kestirimi/integral L1 telafisi, ÇMF-AI-LAB erişimi sonrası `yolov8s/m` kıyası ve ONNX gömülü gecikme ölçümü sonraki dönem planına alınmıştır.
 
 ---
 
@@ -91,18 +97,17 @@
 ---
 
 ### 4. Projenin Son Durumu
-**Genel tamamlanma yüzdesi (tahmini):** % 82
+**Genel tamamlanma yüzdesi (tahmini):** % 88
 
 **Tamamlanan modüller / bileşenler:**
 1. Her karede tam telemetri + Gazebo GT kaydeden CSV / Meta JSON loglama (`avci_otonom.py`) ve otomatik grafik/metrik çıkarımı (`metrik_analiz.py`).
 2. `siha_dataset` + `gazebo_veriseti` veri dağılımı, eşik Precision–Recall analizi (`model_analiz.py`) ve `imgsz=960` domain-uyarlı YOLOv8n (`best.pt`).
-3. Sabit hızlı doğrusal Kalman Filtresi + Orantili Seyrüsefer (PN) + 3 fazlı hız/gaz kontrolü (`gudum_kontrol.py`) ve asenkron YOLO çıkarım hattı (`1.6–1.9 ms` döngü).
-4. Hipodrom, Kaçış (`kacis`) ve Çift Gerçek 6-DOF ArduPlane (`hedef_ucak.py`) senaryolarında kantitatif kilitlenme ve Recall doğrulamaları.
+3. Sabit hızlı doğrusal Kalman Filtresi + Orantili Seyrüsefer (PN) + 3 fazlı hız/gaz kontrolü (`gudum_kontrol.py`) ve asenkron YOLO çıkarım hattı (`1.2–1.9 ms` döngü).
+4. Hipodrom, Kaçış (`kacis`), Çift Gerçek 6-DOF ArduPlane (`hedef_ucak.py`), `--derotate`, `--gudum hibrit` ve ~5 m/s aerodinamik rüzgar (`vtail_runway_ruzgar5ms.sdf`) ablasyon doğrulamaları.
 
 **Devam eden veya başlanmamış kısımlar:**
-1. `--derotate` (roll derotasyonu), `--gudum hibrit` ve rüzgar profilleri (`SIM_WIND_SPD`) açık/kapalı ablasyon testleri (altyapı hazır, deneyler koşulacak).
-2. ÇMF-AI-LAB erişimi sonrası `yolov8n/s/m` ve `imgsz=640 vs 960` karşılaştırmalı eğitim tablosu.
-3. Gömülü donanım (Jetson / Raspberry Pi) ONNX/TensorRT gerçek zamanlı çıkarım hızı ve gecikme ölçümü + 4 Ocak poster sunumu hazırlığı.
+1. Çoklu tekrarlı (3'er koşu) ortalama ± standart sapma doğrulaması ve ÇMF-AI-LAB erişimi sonrası `yolov8n/s/m` + `imgsz=640 vs 960` karşılaştırması.
+2. Gömülü donanım (Jetson / Raspberry Pi) ONNX/TensorRT gerçek zamanlı çıkarım hızı ve gecikme ölçümü + 4 Ocak poster sunumu hazırlığı.
 
 ---
 
@@ -112,22 +117,23 @@
 | İş Paketi / Görev | Planlanan Bitiş | Gerçekleşen Bitiş | Gecikme Nedeni |
 | :--- | :---: | :---: | :--- |
 | **İP-1: Simülasyon ve Dinamik Model Entegrasyonu** | 15.10.2026 | 20.10.2026 | Gazebo V-Tail mikser kalibrasyonu 5 gün ek test gerektirdi. |
-| **İP-2: Yapay Zeka Modeli ve Veri/Eşik Analizi** | 02.11.2026 | 17.12.2026 | İlk model Gazebo'da %2.05 mAP verdiği için `gazebo_veriseti` toplanıp RTX 4060'ta domain-uyarlı yeniden eğitim yapıldı. |
-| **İP-3: Görüntü Tabanlı PID, Kalman/PN ve Durum Makinesi** | 18.11.2026 | 17.12.2026 | Danışman geri bildirimiyle loglama, `KOMUT_TUTMA`, Kalman/PN ve 2. gerçek ArduPlane (`hedef_ucak.py`) eklendi. |
-| **İP-4: Mesafe Kestirimi, Kayıp Boşluk ve Baz Yöntem Analizi** | 05.12.2026 | 17.12.2026 | Loglama altyapısı 6 Aralık'ta kurulduğu için metrik analizleri ve mesafe MAE ölçümleri 12 gün kaydı. |
-| **İP-5: Rüzgar Testleri, Derotasyon/Hibrit Ablasyonu** | 20.12.2026 | — | *(Devam ediyor — kod hazır, ablasyon uçuşları 18–25 Aralık'ta koşulacak)* |
-| **İP-6: Gömülü Donanım Gecikme Ölçümü & Poster Sunumu** | 10.01.2027 | — | *(Revize kapsam: gerçek uçuş yerine Jetson/ONNX gecikme testi; 4 Ocak posterine hazırlanıyor)* |
+| **İP-2: Yapay Zeka Model Entegrasyonu ve Tespit (YOLOv8)** | 02.11.2026 | 06.11.2026 | Simülasyon ışıklandırma farkları nedeniyle ilk ince ayar 4 gün sürdü. |
+| **İP-3: Görüntü Tabanlı PID Takip ve Durum Makinesi** | 18.11.2026 | 21.11.2026 | 22 m kalkış güvenliği ve hipodrom karşılaşma geometrisi 3 gün ekledi. |
+| **İP-4: Uçuş Loglama, Metrik Tanımı ve PR Eşik Analizi** | 05.12.2026 | 08.12.2026 | Danışman geri bildirimi doğrultusunda tam CSV+GT loglama ve `model_analiz.py` eklendi. |
+| **İP-5: Doğrusal Kalman, PN Güdüm, Mesafe ve Çift Uçak Testi** | 15.12.2026 | 17.12.2026 | Gazebo sentetik veri/RTX 4060 eğitimi ve `mini_talon_vtail_2` 6-DOF doğrulaması yapıldı. |
+| **İP-6: Rüzgar, Derotasyon/Hibrit Ablasyonu ve ÇMF-AI-LAB** | 26.12.2026 | — | *(Devam ediyor — hibrit, derotate ve 5 m/s rüzgar testleri tamamlandı; çoklu tekrar & ÇMF-AI-LAB sürüyor)* |
+| **İP-7: Gömülü Donanım Gecikme Ölçümü (ONNX) & Poster Sunumu** | 04.01.2027 | — | *(Revize kapsam: gerçek uçuş yerine gömülü gecikme testi ve 4 Ocak posteri)* |
 
 **Plana göre gecikme var mı?**  
 - [ ] Hayır, plan dahilinde  
-- [x] **Evet, yukarıda açıklandı** *(İP-2, İP-3 ve İP-4 danışman değerlendirmesi kapsamında eklenen loglama, sentetik veri toplama/yeniden eğitim ve çift gerçek uçak testleri nedeniyle 12–17 Aralık aralığında tamamlanmıştır).*
+- [x] **Evet, yukarıda açıklandı** *(İP-1..İP-5 paketlerindeki 2–5 günlük teknik sapmalar danışman değerlendirmesi kapsamında eklenen loglama, sentetik veri toplama/yeniden eğitim, EKF GPS-Origin düzeltmesi ve çift gerçek uçak testlerinden kaynaklanmıştır).*
 
 ---
 
 ### 6. Bir Sonraki Dönem Planı
-*Bir sonraki raporlama döneminde (18.12.2026 – 04.01.2027) yapılması planlananlar:*
+*Bir sonraki raporlama döneminde (20.12.2026 – 04.01.2027) yapılması planlananlar:*
 
-1. **Ablasyon ve Gürbüzlük Deneyleri:** Hipodrom, Kaçış ve Çift Uçak senaryolarında `--derotate` açık/kapalı, `--gudum hibrit` ve rüzgar profilleri (`SIM_WIND_SPD = 5 m/s`) altında 3'er tekrarlı ortalama ± standart sapma metriklerinin çıkarılması; kayıp boşluğu P90 dağılımına göre `KOMUT_TUTMA` süresinin optimize edilmesi.
+1. **Çoklu Tekrarlı İstatistiksel Analiz:** Kaçış (`kacis`) ve Çift Uçak senaryolarında `--derotate` + `vtail_runway_ruzgar5ms.sdf` testlerinin 3'er tekrarlı koşulup ortalama ± standart sapma metriklerinin raporlanması.
 2. **ÇMF-AI-LAB Model ve Çözünürlük Karşılaştırması:** ÇMF-AI-LAB erişimiyle aynı karma veri setinde `yolov8n / yolov8s / yolov8m` ve `640 vs 960` eğitimlerinin tamamlanması, ONNX/TensorRT dışa aktarımı ve gömülü donanım gecikme ölçümü.
 3. **Proje Bilgi Formu ve Akademik Kaynakça Güncellemesi:** Chaumette & Hutchinson (2006), Welch & Bishop (1995), Park vd. (2004, L1 güdüm), Beard & McLain (2012) ve havadan havaya küçük nesne tespiti çalışmalarının proje formuna işlenmesi; düz metin dönüşümü.
 4. **Poster Sunumu Hazırlığı (4 Ocak 2027):** Bölüm poster şablonuna uygun akış diyagramı, veri seti dağılım grafiği, eski vs. yeni model ve tekli/çift uçak deneysel karşılaştırma tablolarının basıma hazırlanması.

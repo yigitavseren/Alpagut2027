@@ -61,7 +61,7 @@ class IkinciUcakOtopilot:
             1,
         )
 
-        for _ in range(200):
+        for _ in range(300):
             self.telemetri_guncelle()
             if (
                 self.aktif_mod not in ("BILINMIYOR", "INITIALISING")
@@ -103,7 +103,8 @@ class IkinciUcakOtopilot:
                         self.aktif_mod = mod_adi
                         break
             elif mtype == "EKF_STATUS_REPORT":
-                if (int(msg.flags) & 0x1F) == 0x1F:
+                fl = int(msg.flags)
+                if (fl & 0x3F) == 0x3F and (fl & 0x80) == 0:
                     self.ekf_hazir = True
 
     def mod_degistir(self, yeni_mod: str, timeout: float = 6.0):

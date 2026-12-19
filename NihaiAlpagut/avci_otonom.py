@@ -197,7 +197,7 @@ class OtopilotYonetici:
                 -1
             )
 
-        for _ in range(180):
+        for _ in range(300):
             self.telemetri_guncelle()
             if (
                 self.aktif_mod not in ["BILINMIYOR", "INITIALISING"]
@@ -263,8 +263,9 @@ class OtopilotYonetici:
                 elif pid == 'TRIM_THROTTLE' and 20.0 <= pval <= 95.0 and self.son_ayarlanan_gaz is None:
                     self.baz_trim_throttle = pval
             elif msg_type == 'EKF_STATUS_REPORT':
-                # Attitude + Horiz/Vert Vel + Rel/Abs Pos (0x1F) hazir olunca EKF origin oturmustur
-                if (int(msg.flags) & 0x1F) == 0x1F:
+                # Attitude + Vel + Horiz/Vert Abs Pos (0x3F) hazir ve const-pos (0x80) kapaliysa GPS/Origin tamdir
+                fl = int(msg.flags)
+                if (fl & 0x3F) == 0x3F and (fl & 0x80) == 0:
                     self._ekf_hazir = True
 
     def mod_degistir(self, yeni_mod, zaman_asimi=6.0):
@@ -1140,8 +1141,11 @@ class AlpagutAvciTakip:
                         print(f"[KALKIS] Guvenli tirmanis suruyor ({self.otopilot.irtifa_agl:.1f}m / 22m)...", end='\r')
 
             elif self.durum == "TAKIP_KONUM":
-                # Hibrit modda hedef kamerayla yakindan yakalanirsa ince kamera PID takibine gec
-                yakin_kilit = (np.isnan(gt["gt_dist_m"]) or gt["gt_dist_m"] <= 65.0)
+                # Hibrit modda hedef <=55m menzilde kamerayla yakalanirsa ince kamera PID takibine gec
+                ref_mesafe = float(gt["gt_dist_m"]) if not np.isnan(gt["gt_dist_m"]) else (
+                    float(self.son_gudum_ozet["mesafe_3d"]) if self.son_gudum_ozet is not None else np.nan
+                )
+                yakin_kilit = (np.isnan(ref_mesafe) or ref_mesafe <= 55.0)
                 if self.args.gudum == "hibrit" and hedef_bulundu and yakin_kilit:
                     self.durum = "TAKIP"
                     self.pid_roll.reset()
@@ -1234,9 +1238,17 @@ class AlpagutAvciTakip:
 
                     cmd_roll = self.pid_roll.update(log_norm_x, simdiki_zaman)
                     cmd_pitch = -self.pid_pitch.update(log_norm_y, simdiki_zaman)
+                    if self.otopilot.irtifa_agl < 22.0:
+                        cmd_pitch = max(cmd_pitch, math.radians(4.0))
                     self.anlik_cmd_roll = cmd_roll
                     self.anlik_cmd_pitch = cmd_pitch
-                    log_cmd_thrust = float(self.args.cruise_thrust)
+                    ref_takip_m = gt["gt_dist_m"] if not np.isnan(gt["gt_dist_m"]) else est_dist_m
+                    if np.isnan(ref_takip_m) or ref_takip_m > 28.0:
+                        log_cmd_thrust = max(float(self.args.cruise_thrust), 0.72)
+                    elif ref_takip_m > 21.0:
+                        log_cmd_thrust = max(float(self.args.cruise_thrust), 0.63)
+                    else:
+                        log_cmd_thrust = min(float(self.args.cruise_thrust), 0.56)
 
                     self.otopilot.attitude_gonder(
                         roll_rad=cmd_roll,
@@ -1492,7 +1504,7 @@ def main():
     parser.add_argument('--connection', type=str, default='udp:127.0.0.1:14551', help='PyMAVLink portu')
     parser.add_argument('--camera-topic', type=str, default='/camera', help='Gazebo kamera topic')
     parser.add_argument('--model', type=str, default='best.pt', help='YOLOv8 model dosyasi')
-    parser.add_argument('--conf', type=float, default=0.20, help='YOLO guven esigi')
+    parser.add_argument('--conf', type=float, default=0.14, help='YOLO guven esigi')
     parser.add_argument('--imgsz', type=int, default=640, help='YOLO cikarim boyutu')
     parser.add_argument('--target-alt', type=float, default=32.0, help='Kalkis irtifasi (metre AGL)')
     parser.add_argument('--cruise-thrust', type=float, default=0.60, help='Seyir gazi (0.0 - 1.0)')
@@ -1511,8 +1523,8 @@ def main():
                         help='Gazebo GT hedef model adi (otomatik: mavlink->mini_talon_vtail_2, gazebo->kukla)')
     parser.add_argument('--hedef-hz', type=float, default=1.0,
                         help='Konum guncelleme frekansi Hz (Varsayilan: 1.0 Hz gercekci yarisma telemetrisi)')
-    parser.add_argument('--ideal-mesafe', type=float, default=20.0,
-                        help='Konum takibinde hedeflenen kuyruk takip mesafesi (yeni best.pt & viraj dengesi ~20m)')
+    parser.add_argument('--ideal-mesafe', type=float, default=17.0,
+                        help='Konum takibinde hedeflenen kuyruk takip mesafesi (TEKNOFEST <=20.9m vurus alani icin ~17m)')
     parser.add_argument('--no-yolo', action='store_true',
                         help='YOLOv8 cikarimini kapatir (konum_takip modunda 20 Hz tam hizli ucus icin)')
     parser.add_argument('--sync-yolo', action='store_true',

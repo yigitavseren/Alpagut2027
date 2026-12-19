@@ -157,8 +157,8 @@ class OrantiliSeyruseferGudum:
     Sabit 'lookahead' yerine yaklasma mesafesine gore t_lead hesaplar ve GUIDED modun
     loiter dongusune girmemesi icin ufuk projeksiyonlu yonlendirme uretir.
     """
-    def __init__(self, pn_kazanc=2.8, ideal_mesafe_m=20.0, min_alt=16.0, max_alt=95.0,
-                 min_hiz=12.0, max_hiz=22.0, irtifa_ofset_m=0.0):
+    def __init__(self, pn_kazanc=2.8, ideal_mesafe_m=17.0, min_alt=16.0, max_alt=95.0,
+                 min_hiz=12.0, max_hiz=22.0, irtifa_ofset_m=-1.2):
         self.pn_kazanc = pn_kazanc
         self.ideal_mesafe_m = ideal_mesafe_m
         self.min_alt = min_alt
@@ -229,12 +229,12 @@ class OrantiliSeyruseferGudum:
 
         # 3 Asamali Hiz & Kilitlenme Kontrolu:
         #   Faz 1 (IRTIFA_ESITLE): Irtifa farki > 4.5m ise once guvenli tirmanis hiziyla hedef irtifaya cik
-        #   Faz 2 (YAKLASMA_TAM): Hedef >=34m iken tam gaz yaklas
-        #   Faz 3 (HIZ_ESIT): 34m altinda frenleyip 20m'de kuklanin hiziyla yumusak esitle
+        #   Faz 2 (YAKLASMA_TAM): Hedef >=28m iken tam gaz yaklas
+        #   Faz 3 (HIZ_ESIT): 28m altinda frenleyip 17m'de kuklanin hiziyla yumusak esitle
         baz_hedef_hiz = hedef_hiz if hedef_hiz > 5.0 else 14.0
         irtifa_farki = float(hedef_alt - avci_pos[2])
         irtifa_tamam = (abs(irtifa_farki) <= 4.5)
-        fren_mesafesi = max(self.ideal_mesafe_m + 14.0, 34.0)
+        fren_mesafesi = max(self.ideal_mesafe_m + 11.0, 28.0)
 
         if not onde_mi and mesafe_3d < max(45.0, self.ideal_mesafe_m + 18.0):
             onerilen_hiz = float(self.min_hiz)
@@ -243,9 +243,10 @@ class OrantiliSeyruseferGudum:
             # Tirmanista bayilmamak ve hizla ayni irtifaya oturmak icin yuksek seyir hizi
             onerilen_hiz = float(min(self.max_hiz, 19.0))
             hiz_fazi = "IRTIFA_ESITLE"
-        elif ekran_kilit_hazir or mesafe_3d <= fren_mesafesi:
+        elif (ekran_kilit_hazir and mesafe_3d <= (fren_mesafesi + 6.0)) or mesafe_3d <= fren_mesafesi:
             mesafe_farki = mesafe_3d - self.ideal_mesafe_m
-            onerilen_hiz = float(np.clip(baz_hedef_hiz + 0.08 * mesafe_farki, self.min_hiz, self.max_hiz))
+            kapatma_kazanci = 0.22 if mesafe_farki > 0.0 else 0.15
+            onerilen_hiz = float(np.clip(baz_hedef_hiz + kapatma_kazanci * mesafe_farki, self.min_hiz, self.max_hiz))
             hiz_fazi = "HIZ_ESIT"
         else:
             onerilen_hiz = float(self.max_hiz)
