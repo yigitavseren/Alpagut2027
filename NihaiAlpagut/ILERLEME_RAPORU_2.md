@@ -3,7 +3,7 @@
 | Rapor No: 2 / 6 | Raporlama Dönemi: 24.11.2026 – 19.12.2026 |
 | :--- | :--- |
 | **Proje Adı** | Alpagut: Sabit Kanatlı İHA için Derin Öğrenme, Görüntü Tabanlı Kontrol ve 3B Kalman Destekli Otonom Hava Hedefi Takip Sistemi |
-| **Öğrenci(ler)** | 1. Yiğit AVSEREN (No: [Öğrenci No])  2. Tunahan MUTLU (No: [Öğrenci No]) |
+| **Öğrenci(ler)** | 1. Yiğit AVSEREN (No: 2230656011)  2. Tunahan MUTLU (No: 2230656613) |
 | **Danışman** | Prof. Dr. Erdinç UZUN |
 | **Rapor Tarihi** | 19.12.2026 |
 
@@ -144,7 +144,7 @@
 | 2026-12-06 | `Ilk statik kontrol log analiz grafigi eklendi` | `yigit-otonom-kodlar` / `a74fdcd` |
 
 *Not:* `.gitignore` kapsamındaki `best.pt` ve `alpagut_veri_paketi.tar.gz` ağırlık/veri paketleri tekrarlanabilirlik için GitHub Release / harici paket sürümlemesiyle arşivlenmektedir.  
-*İş Bölümü:* **Yiğit Avşeren** (Gazebo+MAVLink uçuş altyapısı, loglama, 3B Kalman/PN güdümü, `hedef_ucak.py`, RTX 4060 model eğitimi); **Tunahan Mutlu** ([Tunahan'ın yaptığı katkılar eklenecek: örn. literatür taraması, metrik/rapor analizi, test senaryosu doğrulama vb.]).
+*İş Bölümü:* **Yiğit Avşeren** (Gazebo+MAVLink uçuş altyapısı, loglama, 3B Kalman/PN güdümü, `hedef_ucak.py` çift uçak ve rüzgar senaryosu kurulumu, RTX 4060 model eğitimi); **Tunahan Mutlu** (Literatür ve akademik kaynakça taraması, `siha_dataset`/`gazebo_veriseti` veri dağılımı ve eşik analizleri, çoklu tekrar & ablasyon uçuş testlerinin yürütülmesi, `metrik_analiz.py` istatistik değerlendirmesi ve ilerleme raporlaması).
 
 ---
 
