@@ -1,11 +1,11 @@
 # BİTİRME PROJESİ İLERLEME RAPORU
 
-| Rapor No: 2 / 6 | Raporlama Dönemi: 24.11.2026 – 19.12.2026 |
+| Rapor No: 2 / 6 | Raporlama Dönemi: 24.11.2026 – 25.12.2026 |
 | :--- | :--- |
 | **Proje Adı** | Alpagut: Sabit Kanatlı İHA için Derin Öğrenme, Görüntü Tabanlı Kontrol ve 3B Kalman Destekli Otonom Hava Hedefi Takip Sistemi |
 | **Öğrenci(ler)** | 1. Yiğit AVSEREN (No: 2230656011)  2. Tunahan MUTLU (No: 2230656613) |
 | **Danışman** | Prof. Dr. Erdinç UZUN |
-| **Rapor Tarihi** | 19.12.2026 |
+| **Rapor Tarihi** | 25.12.2026 |
 
 ---
 
@@ -107,6 +107,18 @@
 
    *(Yorum: `0–50 m` menzilinde monoküler kestirim `3.38–6.07 m` MAE ile kararlıdır; `50 m` üzerinde kutu genişlemesi nedeniyle hata `%66–%72`'ye çıktığından uzak menzil kararlarında 3B Kalman telemetrisi ve `<= 34 m` fren kilidi kullanılmıştır.)*
 
+5. **Uzun Süreli Kararlılık, 6 Uçaklı Çoklu-Hedef Seçimi ve 2B Taktik Radar (`CokluHedefSecici`, `taktik_harita.py`, 21–25.12.2026):**
+   - **Uzun Süreli Kararlılık Testi (`sunum_demo_hipodrom`, 21.12.2026):** Rüzgarsız `vtail_runway.sdf` ortamında `1072.2 s (~18 dakika)` kesintisiz uçuşla **109 adet YOLO 4s kilitlenmesi (%44.24)**, **101 adet GT `<= 20.9 m` 4s kilitlenmesi (%39.61)**, **%88.79 FOV-İçi Recall** ve **6.59 m (%19.9) Mesafe MAE** (`1.4 ms` / `730.3 FPS`) elde edilerek tekil hedef takibinin uzun uçuşlarda dağılmadığı doğrulanmıştır.
+   - **6 Uçaklı Filo Ortamı (`worlds/vtail_runway_suru.sdf`, `kukla_otonom.py --suru 6`):** TEKNOFEST Savaşan İHA yarışmasındaki çoklu İHA senaryosunu benzetmek için aynı anda `kukla`, `kukla_2..kukla_6` olmak üzere 6 bağımsız hedef İHA (`39–48 m` irtifa, `13.4–14.8 m/s` hız, `hipodrom`/`daire`/`kacis`/`rastgele` profilleri) gökyüzünde uçurulmuştur.
+   - **Akıllı Hedef Seçici (`CokluHedefSecici`) ve 2B Taktik Radar (`TaktikHarita2D`):** Yarışma sunucusunu modelleyen `1 Hz` konum/hız akışı üzerinden her aday hedef **Mesafe + Avcı Burun Açısı + Kuyruk (Aspect) Açısı + İrtifa Farkı + Vurulmamış Hedef Önceliği + Sadakat Histerezisi (`+16` puan, `6 s` min tutma)** ile skorlanmış; `4.0 s` vuruş kilidi tamamlandığında (`--vurus-gecisi`) hedef soğutmaya alınarak sıradaki uygun rakibe geçilmiştir. Eşzamanlı açılan kuşbakışı **2B Taktik Radar** penceresinde ise tüm uçaklar, hız vektörleri, `63 deg` kamera FOV konisi, `20.9 m` vuruş halkası ve PN kesişme noktası canlı izlenmiştir.
+
+   | Çoklu-Hedef Testi (6 İHA Sürüsü) | Aktif Süre | Gezilen Hedefler / Vuruş | 4s Kilit (YOLO / GT) | Piksel RMSE (Det / GT) | FOV Recall | Ana Döngü / YOLO |
+   | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+   | `coklu_6ucak_radar_v1` (25.12 — Baz) | 516.7 s | 2 hedef (`kukla`, `kukla_4`) / 2 vuruş | 21 (%26.58) / 15 (%14.79) | 390.7 / 389.6 px | %81.57 | 1.5 ms (688.8 FPS) / 262.7 ms |
+   | `coklu_6ucak_radar_v2` (25.12 — İyileştirilmiş) | 297.7 s | **4 hedef** (`kukla→k6→k2→k4`) / **2 vuruş** | 12 (%19.53) / 7 (%11.68) | **290.8 (-%25.6)** / **322.9 px** | %68.99 | 1.6 ms (639.7 FPS) / 267.7 ms |
+
+   *(Not: `v1` logunda saptanan kadraj dışı aday kutusunu aktif hedef sanma ve `< 35 m` aşırı yakın sollanacak hedefi seçme sorunları `v2`'de giderilmiş; Det RMSE **-99.9 px (%25.6)** iyileşmiş ve ~300 s içinde 4 farklı hedef sırayla taranmıştır.)*
+
 ---
 
 ### 2. Karşılaşılan Sorunlar ve Çözümler
@@ -127,6 +139,9 @@
 5. **Erken Frenleme, Zemin Arka Plan Kaybı ve Yan Rüzgar Sürüklenmesi (v1 → v2 Çıkarımları):**
    - *Çözülen Kısım:* Uzak mesafede genişleyen YOLO kutusunun tetiklediği erken frenleme (`HIZ_ESIT`) gerçek mesafe şartıyla (`mesafe_3d <= 34 m`) engellenmiş; `irtifa_ofset_m = -1.2 m` ve `ideal_mesafe = 17.0 m` ayarlarıyla **GT Kilit `%0.00 → %29.08` (19 adet 4s)** ve **Mesafe MAE `86.95 m → 9.64 m`** iyileşmesi kanıtlanmıştır.
    - *Devam Eden Kısımlar:* `4.95 m/s` yan rüzgarda oluşan yengeç açısı sürüklenmesini (`X RMSE: 342.0 px`) azaltmak için rüzgar kestirimi/integral L1 telafisi, ÇMF-AI-LAB erişimi sonrası `yolov8s/m` kıyası ve ONNX gömülü gecikme ölçümü sonraki dönem planına alınmıştır.
+6. **Çoklu Hedef Kadraj Karışması ve Yakın Sollama Seçimi (`v1 → v2`, 25.12.2026):**
+   - *Sorun:* `coklu_6ucak_radar_v1` uçuşunda aktif hedef kadraj dışındayken YOLO'nun ekranda gördüğü başka bir rakibi aktif hedef sanmasıyla `+620 px` testere sıçramaları oluşmuş; ayrıca `14.2 m` önümüzdeki hedef seçilince sabit kanat dönemeyip sollamıştır. Vuruş sayacı 1 karelik kopmada sıfırlandığı için geçişler gecikmiştir.
+   - *Çözüm:* `AsenkronYoloAlgilayici.hedefe_gore_kutu_sec(sadece_eslesen=True)` ile yalnızca aktif hedefin `<= 220 px` yakınındaki kutu eşleştirildi, `CokluHedefSecici` içine `< 35 m` yakınlık cezası + `75 s` soğutma + vurulmamış hedef `+18` bonusu ve `0.45 s` kilit kopma toleransı eklendi. `v2` testinde Det RMSE **390.7 → 290.8 px** iyileşti; 86–127 deg yan hedeflere geçişteki sert kanat yatışını yumuşatmak için ön-konu (`Burun < 65 deg`) önceliği sonraki adım olarak not edildi.
 
 ---
 
@@ -136,6 +151,8 @@
 
 | Tarih | Commit Mesajı / Tag | Branch / Bağlantı |
 | :--- | :--- | :--- |
+| 2026-12-25 | `6 ucakli suru (vtail_runway_suru.sdf), CokluHedefSecici v2 ve canli 2B Taktik Radar (taktik_harita.py)` | `yigit-otonom-kodlar` / `6f76c19` |
+| 2026-12-19 | `3 senaryo coklu tekrar (n=3), Kalman/KomutTutma/Derotate ablasyonlari ve Rapor 2 PDF` | `yigit-otonom-kodlar` / `ce328fd` |
 | 2026-12-17 | `2. gercek ArduPlane ucagi (mini_talon_vtail_2) otonom kontrolu (hedef_ucak.py) ve MAVLink GT eslesmesi` | `yigit-otonom-kodlar` / `0835d93` |
 | 2026-12-17 | `Asenkron 20+ FPS YOLO thread'i ve varsayilan --conf 0.20 ayari` | `yigit-otonom-kodlar` / `c90ab91` |
 | 2026-12-17 | `Yeni best.pt canli hipodrom testi analiz grafigi (66 adet 4s YOLO kilidi, %86.7 Recall)` | `yigit-otonom-kodlar` / `9dc6543` |
@@ -144,18 +161,19 @@
 | 2026-12-06 | `Ilk statik kontrol log analiz grafigi eklendi` | `yigit-otonom-kodlar` / `a74fdcd` |
 
 *Not:* `.gitignore` kapsamındaki `best.pt` ve `alpagut_veri_paketi.tar.gz` ağırlık/veri paketleri tekrarlanabilirlik için GitHub Release / harici paket sürümlemesiyle arşivlenmektedir.  
-*İş Bölümü:* **Yiğit Avşeren** (Gazebo+MAVLink uçuş altyapısı, loglama, 3B Kalman/PN güdümü, `hedef_ucak.py` çift uçak ve rüzgar senaryosu kurulumu, RTX 4060 model eğitimi); **Tunahan Mutlu** (Literatür ve akademik kaynakça taraması, `siha_dataset`/`gazebo_veriseti` veri dağılımı ve eşik analizleri, çoklu tekrar & ablasyon uçuş testlerinin yürütülmesi, `metrik_analiz.py` istatistik değerlendirmesi ve ilerleme raporlaması).
+*İş Bölümü:* **Yiğit Avşeren** (Gazebo+MAVLink uçuş altyapısı, loglama, 3B Kalman/PN güdümü, `hedef_ucak.py` çift uçak ve rüzgar senaryosu, çoklu-hedef seçici + `taktik_harita.py`, RTX 4060 eğitimi); **Tunahan Mutlu** (Literatür ve akademik kaynakça taraması, `siha_dataset`/`gazebo_veriseti` veri dağılımı ve eşik analizleri, çoklu tekrar & 6-uçaklı filo testlerinin yürütülmesi, `metrik_analiz.py` istatistik değerlendirmesi ve ilerleme raporlaması).
 
 ---
 
 ### 4. Projenin Son Durumu
-**Genel tamamlanma yüzdesi (tahmini):** % 92
+**Genel tamamlanma yüzdesi (tahmini):** % 94
 
 **Tamamlanan modüller / bileşenler:**
 1. Her karede tam telemetri + Gazebo GT kaydeden CSV / Meta JSON loglama (`avci_otonom.py`) ve otomatik grafik/metrik çıkarımı (`metrik_analiz.py`).
 2. `siha_dataset` + `gazebo_veriseti` veri dağılımı, eşik Precision–Recall analizi (`model_analiz.py`) ve `imgsz=960` domain-uyarlı YOLOv8n (`best.pt`).
 3. Sabit hızlı doğrusal Kalman Filtresi + Orantili Seyrüsefer (PN) + 3 fazlı hız/gaz kontrolü (`gudum_kontrol.py`) ve asenkron YOLO çıkarım hattı (`1.2–1.9 ms` döngü).
 4. Hipodrom, Kaçış (`kacis`), Rastgele (`seed=42,101,202`) 3'er tekrarlı ortalama ± std istatistikleri, Çift Gerçek 6-DOF ArduPlane (`hedef_ucak.py`), ~5 m/s aerodinamik rüzgar (`vtail_runway_ruzgar5ms.sdf`) ve bileşen ablasyonları (`--no-kalman`, `--komut-tutma 0 vs 0.85`, `--derotate`, `--gudum hibrit`).
+5. **6 uçaklı filo ortamı (`vtail_runway_suru.sdf`, `--suru 6`), akıllı `CokluHedefSecici` (`v1 → v2`) ve canlı kuşbakışı 2B Taktik Radar (`taktik_harita.py`).**
 
 **Devam eden veya başlanmamış kısımlar:**
 1. ÇMF-AI-LAB erişimi sonrası aynı karma veri setinde `yolov8n / yolov8s / yolov8m` ve `imgsz=640 vs 960` karşılaştırmalı eğitimi.
@@ -173,17 +191,17 @@
 | **İP-3: Görüntü Tabanlı PID Takip ve Durum Makinesi** | 18.11.2026 | 21.11.2026 | 22 m kalkış güvenliği ve hipodrom karşılaşma geometrisi 3 gün ekledi. |
 | **İP-4: Uçuş Loglama, Metrik Tanımı ve PR Eşik Analizi** | 05.12.2026 | 08.12.2026 | Danışman geri bildirimi doğrultusunda tam CSV+GT loglama ve `model_analiz.py` eklendi. |
 | **İP-5: Doğrusal Kalman, PN Güdüm, Mesafe ve Çift Uçak Testi** | 15.12.2026 | 17.12.2026 | Gazebo sentetik veri/RTX 4060 eğitimi ve `mini_talon_vtail_2` 6-DOF doğrulaması yapıldı. |
-| **İP-6: Rüzgar, Çoklu Tekrar & Bileşen Ablasyonları** | 19.12.2026 | 19.12.2026 | Hipodrom/Kaçış/Rastgele (n=3), 5 m/s rüzgar, Kalman, KOMUT_TUTMA ve Derotate ablasyonları tamamlandı. |
+| **İP-6: Rüzgar, Çoklu Tekrar, 6-Uçaklı Sürü & Ablasyonlar** | 25.12.2026 | 25.12.2026 | Hipodrom/Kaçış/Rastgele (n=3), 5 m/s rüzgar, Kalman/Tutma/Derotate ablasyonları, 6-uçaklı filo seçimi & 2B Taktik Radar tamamlandı. |
 | **İP-7: ÇMF-AI-LAB Model Kıyası, ONNX Gecikme & Poster Sunumu** | 04.01.2027 | — | *(Revize son paket: ÇMF-AI-LAB `yolov8s/m` kıyası, gömülü ONNX ölçümü ve 4 Ocak posteri)* |
 
 **Plana göre gecikme var mı?**  
 - [ ] Hayır, plan dahilinde  
-- [x] **Evet, yukarıda açıklandı** *(İP-1..İP-5 paketlerindeki 2–5 günlük teknik sapmalar danışman değerlendirmesi kapsamında eklenen loglama, sentetik veri toplama/yeniden eğitim, EKF GPS-Origin düzeltmesi ve çift gerçek uçak testlerinden kaynaklanmıştır; İP-6 tüm istatistiksel tekrarlar ve ablasyonlarla plan tarihinde kapatılmıştır).*
+- [x] **Evet, yukarıda açıklandı** *(İP-1..İP-5 paketlerindeki 2–5 günlük teknik sapmalar danışman değerlendirmesi kapsamında eklenen loglama, sentetik veri toplama/yeniden eğitim, EKF GPS-Origin düzeltmesi ve çift gerçek uçak testlerinden kaynaklanmıştır; İP-6 tüm istatistiksel tekrarlar, ablasyonlar ve çoklu-hedef 2B radar doğrulamasıyla 25.12.2026 itibarıyla kapatılmıştır).*
 
 ---
 
 ### 6. Bir Sonraki Dönem Planı
-*Bir sonraki raporlama döneminde (20.12.2026 – 04.01.2027) yapılması planlananlar:*
+*Bir sonraki raporlama döneminde (26.12.2026 – 04.01.2027) yapılması planlananlar:*
 
 1. **ÇMF-AI-LAB Model ve Çözünürlük Karşılaştırması:** ÇMF-AI-LAB erişimiyle aynı karma veri setinde `yolov8n / yolov8s / yolov8m` ve `640 vs 960` eğitimlerinin tamamlanması, ONNX/TensorRT dışa aktarımı ve gömülü donanım gecikme ölçümü.
 2. **Çift Uçak ve Rüzgar Genişletmesi:** İkinci gerçek ArduPlane (`hedef_ucak.py`) takip senaryosunun `vtail_runway_ruzgar5ms.sdf` altında çoklu tekrarlı doğrulanması ve yan rüzgar L1 integral telafisinin eklenmesi.
