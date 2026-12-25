@@ -34,7 +34,9 @@ from gudum_kontrol import (
     HedefKalmanKestirici,
     OrantiliSeyruseferGudum,
     IkinciUcakMavlinkAlici,
+    CokluHedefSecici,
 )
+from taktik_harita import TaktikHarita2D
 
 # Gazebo Transport Baglantisi
 try:
@@ -470,43 +472,82 @@ class GazeboKameraAlici:
 
 
 class GazeboPoseAlici:
-    """Gazebo /world/runway/pose/info topic'inden avci ve kukla gercek (Ground Truth) konumlarini alir"""
-    def __init__(self, world_name="runway", avci_model="mini_talon_vtail", hedef_model="kukla"):
+    """Gazebo /world/runway/pose/info topic'inden avci ve tek/coklu hedef gercek (Ground Truth) konumlarini alir"""
+    def __init__(self, world_name="runway", avci_model="mini_talon_vtail", hedef_model="kukla", coklu_hedef=False, hedef_prefix="kukla"):
         self.topics = [
             f"/world/{world_name}/pose/info",
             f"/world/{world_name}/dynamic_pose/info"
         ]
         self.avci_model = avci_model
         self.hedef_model = hedef_model
+        self.coklu_hedef = coklu_hedef
+        self.hedef_prefix = hedef_prefix
         self.node = None
         self.kilit = threading.Lock()
         self.avci_pose = None   # (pos np.array(3), quat (w,x,y,z))
         self.hedef_pose = None  # (pos np.array(3), quat (w,x,y,z))
+        self.hedef_pozlar = {}  # model_adi -> {"pos": np3, "quat": q, "vel": np3, "sim_t": float}
         self.sim_zamani = None
         self.son_guncelleme = None
+
+    def aktif_hedef_degistir(self, hedef_adi: str):
+        if not hedef_adi:
+            return
+        with self.kilit:
+            self.hedef_model = hedef_adi
+            kayit = self.hedef_pozlar.get(hedef_adi)
+            if kayit is not None:
+                self.hedef_pose = (kayit["pos"], kayit["quat"])
+
+    def aday_hedefleri_al(self):
+        """Coklu hedef secici icin {ad: (pos_np3, vel_np3)} sozlugu dondurur"""
+        with self.kilit:
+            return {
+                ad: (kayit["pos"].copy(), kayit["vel"].copy())
+                for ad, kayit in self.hedef_pozlar.items()
+            }
 
     def _pose_callback(self, msg):
         sim_t = msg.header.stamp.sec + msg.header.stamp.nsec * 1e-9
         avci_p = None
         hedef_p = None
+        bulunan_hedefler = {}
         for p in msg.pose:
             if p.name == self.avci_model:
                 avci_p = (
                     np.array([p.position.x, p.position.y, p.position.z], dtype=np.float64),
                     (p.orientation.w, p.orientation.x, p.orientation.y, p.orientation.z)
                 )
-            elif p.name == self.hedef_model:
-                hedef_p = (
+            elif p.name == self.hedef_model or (self.coklu_hedef and p.name.startswith(self.hedef_prefix)):
+                item = (
                     np.array([p.position.x, p.position.y, p.position.z], dtype=np.float64),
                     (p.orientation.w, p.orientation.x, p.orientation.y, p.orientation.z)
                 )
+                bulunan_hedefler[p.name] = item
+                if p.name == self.hedef_model:
+                    hedef_p = item
 
-        if avci_p is not None or hedef_p is not None:
+        if avci_p is not None or bulunan_hedefler:
             with self.kilit:
                 if avci_p is not None:
                     self.avci_pose = avci_p
+                t_ref = sim_t if sim_t > 0.0 else time.time()
+                for ad, (pos, quat) in bulunan_hedefler.items():
+                    onceki = self.hedef_pozlar.get(ad)
+                    vel = np.zeros(3, dtype=np.float64)
+                    if onceki is not None:
+                        dt_h = t_ref - onceki["t"]
+                        if 0.01 <= dt_h <= 2.5:
+                            ham_vel = (pos - onceki["pos"]) / dt_h
+                            vel = 0.7 * onceki["vel"] + 0.3 * ham_vel
+                        else:
+                            vel = onceki["vel"]
+                    self.hedef_pozlar[ad] = {"pos": pos, "quat": quat, "vel": vel, "t": t_ref}
                 if hedef_p is not None:
                     self.hedef_pose = hedef_p
+                elif self.hedef_model in self.hedef_pozlar:
+                    kayit = self.hedef_pozlar[self.hedef_model]
+                    self.hedef_pose = (kayit["pos"], kayit["quat"])
                 if sim_t > 0.0:
                     self.sim_zamani = sim_t
                 self.son_guncelleme = time.time()
@@ -588,13 +629,12 @@ class AsenkronYoloAlgilayici:
         self._event = threading.Event()
         self._calisiyor = False
         self._bekleyen = None
-        self._sonuc = (False, None, None, None, 0.0, 0.0, 0.0)
+        self._sonuc = (False, None, None, None, 0.0, 0.0, 0.0, [])
         self._thread = None
 
     @staticmethod
-    def kutu_suz(results, w, h):
-        best_conf = -1.0
-        bulundu, kutu, cx, cy, conf = False, None, None, None, 0.0
+    def tum_kutulari_suz(results, w, h):
+        gecerli = []
         for r in results:
             for box in r.boxes:
                 c = float(box.conf[0])
@@ -604,14 +644,43 @@ class AsenkronYoloAlgilayici:
                 # Fiziksel ucak boyut siniri: pist/yol gibi dev yanlis alarmlari ele
                 if bw_box > (w * 0.45) or bh_box > (h * 0.45) or (bw_box * bh_box) > (w * h * 0.20):
                     continue
-                if c > best_conf:
-                    best_conf = c
-                    cx = (x1 + x2) // 2
-                    cy = (y1 + y2) // 2
-                    kutu = (x1, y1, x2, y2)
-                    conf = c
-                    bulundu = True
-        return bulundu, kutu, cx, cy, conf
+                cx = (x1 + x2) // 2
+                cy = (y1 + y2) // 2
+                gecerli.append(((x1, y1, x2, y2), cx, cy, c))
+        gecerli.sort(key=lambda item: item[3], reverse=True)
+        return gecerli
+
+    @staticmethod
+    def kutu_suz(results, w, h):
+        gecerli = AsenkronYoloAlgilayici.tum_kutulari_suz(results, w, h)
+        if not gecerli:
+            return False, None, None, None, 0.0
+        kutu, cx, cy, conf = gecerli[0]
+        return True, kutu, cx, cy, conf
+
+    @staticmethod
+    def hedefe_gore_kutu_sec(tum_kutular, hedef_u=None, hedef_v=None, max_px=220.0, sadece_eslesen=False):
+        if not tum_kutular:
+            return False, None, None, None, 0.0
+        if hedef_u is None or hedef_v is None or np.isnan(hedef_u) or np.isnan(hedef_v):
+            if sadece_eslesen:
+                return False, None, None, None, 0.0
+            kutu, cx, cy, conf = tum_kutular[0]
+            return True, kutu, cx, cy, conf
+        yakinlar = []
+        for item in tum_kutular:
+            kutu, cx, cy, conf = item
+            d = math.hypot(cx - hedef_u, cy - hedef_v)
+            if d <= max_px:
+                yakinlar.append((d, item))
+        if yakinlar:
+            yakinlar.sort(key=lambda x: x[0])
+            kutu, cx, cy, conf = yakinlar[0][1]
+            return True, kutu, cx, cy, conf
+        if sadece_eslesen:
+            return False, None, None, None, 0.0
+        kutu, cx, cy, conf = tum_kutular[0]
+        return True, kutu, cx, cy, conf
 
     def baslat(self):
         if self.model is None or self._calisiyor:
@@ -633,10 +702,20 @@ class AsenkronYoloAlgilayici:
 
     def sonuc_al(self, maks_yas_s=0.75):
         with self._kilit:
-            bulundu, kutu, cx, cy, conf, infer_ms, sonuc_t = self._sonuc
+            bulundu, kutu, cx, cy, conf, infer_ms, sonuc_t, _ = self._sonuc
         if sonuc_t <= 0.0 or (time.time() - sonuc_t) > maks_yas_s:
             return False, None, None, None, 0.0, infer_ms
         return bulundu, kutu, cx, cy, conf, infer_ms
+
+    def sonuc_al_coklu(self, maks_yas_s=0.75, hedef_u=None, hedef_v=None, sadece_eslesen=True):
+        with self._kilit:
+            _, _, _, _, _, infer_ms, sonuc_t, tum = self._sonuc
+        if sonuc_t <= 0.0 or (time.time() - sonuc_t) > maks_yas_s:
+            return False, None, None, None, 0.0, infer_ms, []
+        bulundu, kutu, cx, cy, conf = self.hedefe_gore_kutu_sec(
+            tum, hedef_u=hedef_u, hedef_v=hedef_v, sadece_eslesen=sadece_eslesen
+        )
+        return bulundu, kutu, cx, cy, conf, infer_ms, list(tum)
 
     def _worker(self):
         while self._calisiyor:
@@ -650,10 +729,15 @@ class AsenkronYoloAlgilayici:
             h, w, _ = kare.shape
             t0 = time.perf_counter()
             results = self.model(kare, imgsz=self.imgsz, conf=self.conf, verbose=False)
-            bulundu, kutu, cx, cy, conf = self.kutu_suz(results, w, h)
+            tum = self.tum_kutulari_suz(results, w, h)
+            if tum:
+                kutu, cx, cy, conf = tum[0]
+                bulundu = True
+            else:
+                kutu, cx, cy, conf, bulundu = None, None, None, 0.0, False
             infer_ms = (time.perf_counter() - t0) * 1000.0
             with self._kilit:
-                self._sonuc = (bulundu, kutu, cx, cy, conf, infer_ms, time.time())
+                self._sonuc = (bulundu, kutu, cx, cy, conf, infer_ms, time.time(), tum)
 
 
 # ==============================================================================
@@ -771,8 +855,21 @@ class AlpagutAvciTakip:
         hedef_model_adi = self.args.hedef_model or (
             "mini_talon_vtail_2" if self.args.hedef_kaynak == "mavlink" else "kukla"
         )
-        self.gt_pose = GazeboPoseAlici(hedef_model=hedef_model_adi)
+        self.gt_pose = GazeboPoseAlici(
+            hedef_model=hedef_model_adi,
+            coklu_hedef=self.args.coklu_hedef,
+            hedef_prefix=self.args.hedef_prefix,
+        )
         self.loglayici = UcusLoglayici(args)
+        self.hedef_secici = CokluHedefSecici() if self.args.coklu_hedef else None
+        self.son_secim_zamani = 0.0
+        self.aktif_kilit_baslangic_t = None
+        self.son_gecerli_kilit_t = None
+        self.aktif_kilit_s = 0.0
+        self.toplam_vurus_sayisi = 0
+        self.vurus_kayit_kilidi = False
+        self.son_tum_kutular = []
+        self.taktik_harita = TaktikHarita2D() if self.args.taktik_harita else None
 
         self.async_yolo = None
         if not self.args.oracle and not self.args.no_yolo:
@@ -937,6 +1034,42 @@ class AlpagutAvciTakip:
         sim_t = gt.get("sim_t")
         kf_zaman = float(sim_t) if (sim_t is not None) else simdiki_zaman
 
+        # Avci konum/hiz ve coklu hedef secimi (1 Hz yarisma telemetri hizinda)
+        avci_vel = np.array([self.otopilot.vx_east, self.otopilot.vy_north, self.otopilot.vz_up], dtype=np.float64)
+        olcum_periyodu = 1.0 / max(0.2, self.args.hedef_hz)
+
+        if self.hedef_secici is not None and not np.isnan(gt["avci_x"]):
+            if (kf_zaman - self.son_secim_zamani) >= olcum_periyodu or self.hedef_secici.secili_hedef is None:
+                adaylar = self.gt_pose.aday_hedefleri_al()
+                if adaylar:
+                    avci_pos_sec = np.array([gt["avci_x"], gt["avci_y"], max(0.0, gt["avci_z"])], dtype=np.float64)
+                    secili_ad, degisti, rapor = self.hedef_secici.degerlendir_ve_sec(
+                        avci_pos_sec,
+                        avci_vel,
+                        adaylar,
+                        kf_zaman,
+                        aktif_kilit_s=self.aktif_kilit_s,
+                    )
+                    self.son_secim_zamani = kf_zaman
+                    if degisti and secili_ad:
+                        self.gt_pose.aktif_hedef_degistir(secili_ad)
+                        gt_yeni = self.gt_pose.gercek_durum_al(img_w=1280, img_h=720, hfov_rad=KAMERA_HFOV_RAD)
+                        gt.update(gt_yeni)
+                        self.kalman.baslatildi = False
+                        self.son_ham_pos = None
+                        self.son_hedef_olcum_zamani = 0.0
+                        self.aktif_kilit_baslangic_t = None
+                        self.son_gecerli_kilit_t = None
+                        self.aktif_kilit_s = 0.0
+                        self.vurus_kayit_kilidi = False
+                        sec_kayit = next((r for r in rapor if r["ad"] == secili_ad), None)
+                        if sec_kayit:
+                            print(
+                                f"\n[HEDEF SECICI] Yeni Hedef: {secili_ad} | "
+                                f"Mesafe:{sec_kayit['dist_m']:.1f}m | Burun:{sec_kayit['burun_deg']:.0f}* | "
+                                f"Kuyruk:{sec_kayit['kuyruk_deg']:.0f}* | Skor:{sec_kayit['skor']:.1f}"
+                            )
+
         # Kalman tahmin adimi
         if self.son_kalman_tahmin_zamani is not None:
             dt_kf = kf_zaman - self.son_kalman_tahmin_zamani
@@ -944,8 +1077,7 @@ class AlpagutAvciTakip:
                 self.kalman.predict(dt_kf)
         self.son_kalman_tahmin_zamani = kf_zaman
 
-        # Avci ve hedef konum/hiz kaynaklarini oku
-        avci_vel = np.array([self.otopilot.vx_east, self.otopilot.vy_north, self.otopilot.vz_up], dtype=np.float64)
+        # Hedef konum/hiz kaynaklarini oku
         hedef_olcum_pos = None
         hedef_olcum_vel = None
 
@@ -1094,12 +1226,26 @@ class AlpagutAvciTakip:
                     hedef_bulundu = True
             elif self.async_yolo is not None:
                 self.async_yolo.kare_gonder(frame)
-                hedef_bulundu, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, infer_ms = self.async_yolo.sonuc_al()
+                if self.args.coklu_hedef:
+                    hedef_bulundu, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, infer_ms, self.son_tum_kutular = (
+                        self.async_yolo.sonuc_al_coklu(hedef_u=gt["gt_proj_u"], hedef_v=gt["gt_proj_v"])
+                    )
+                else:
+                    hedef_bulundu, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, infer_ms = self.async_yolo.sonuc_al()
+                    self.son_tum_kutular = []
             elif self.model is not None:
                 results = self.model(frame, imgsz=self.args.imgsz, conf=self.args.conf, verbose=False)
-                hedef_bulundu, hedef_kutu, hedef_cx, hedef_cy, hedef_conf = AsenkronYoloAlgilayici.kutu_suz(results, w, h)
+                if self.args.coklu_hedef:
+                    self.son_tum_kutular = AsenkronYoloAlgilayici.tum_kutulari_suz(results, w, h)
+                    hedef_bulundu, hedef_kutu, hedef_cx, hedef_cy, hedef_conf = AsenkronYoloAlgilayici.hedefe_gore_kutu_sec(
+                        self.son_tum_kutular, hedef_u=gt["gt_proj_u"], hedef_v=gt["gt_proj_v"], sadece_eslesen=True
+                    )
+                else:
+                    hedef_bulundu, hedef_kutu, hedef_cx, hedef_cy, hedef_conf = AsenkronYoloAlgilayici.kutu_suz(results, w, h)
+                    self.son_tum_kutular = []
                 infer_ms = (time.perf_counter() - t_inf0) * 1000.0
             else:
+                self.son_tum_kutular = []
                 infer_ms = 0.0
 
             if hedef_bulundu and hedef_kutu is not None:
@@ -1189,6 +1335,32 @@ class AlpagutAvciTakip:
                         and abs(gt["gt_proj_v"] - ekran_cy) <= h * 0.25
                     )
                     ekran_kilit_hazir = yolo_kilit_hazir or gt_kilit_hazir
+
+                    # Coklu hedef modunda <=0.45s kisa kopma toleransli 4.0s vurus sayaci
+                    if self.hedef_secici is not None:
+                        gercek_kilit_kosulu = (
+                            ekran_kilit_hazir
+                            and (np.isnan(gt["gt_dist_m"]) or gt["gt_dist_m"] <= 26.0)
+                        )
+                        kilit_t = float(gt["sim_t"]) if gt.get("sim_t") is not None else simdiki_zaman
+                        if gercek_kilit_kosulu:
+                            if self.aktif_kilit_baslangic_t is None:
+                                self.aktif_kilit_baslangic_t = kilit_t
+                            self.son_gecerli_kilit_t = kilit_t
+                            self.aktif_kilit_s = max(0.0, kilit_t - self.aktif_kilit_baslangic_t)
+                            if self.aktif_kilit_s >= 4.0 and not self.vurus_kayit_kilidi:
+                                self.vurus_kayit_kilidi = True
+                                self.toplam_vurus_sayisi += 1
+                                print(f"\n[VURUS TAMAMLANDI! #{self.toplam_vurus_sayisi}] Hedef {self.gt_pose.hedef_model} 4.0s kesintisiz kilitlendi!")
+                                if self.args.vurus_gecisi:
+                                    self.hedef_secici.vurus_kaydet(self.gt_pose.hedef_model, kilit_t)
+                        elif self.son_gecerli_kilit_t is not None and (kilit_t - self.son_gecerli_kilit_t) <= 0.45:
+                            # Tek kare YOLO dalgalanmasinda sayaci koru (dondur)
+                            pass
+                        else:
+                            self.aktif_kilit_baslangic_t = None
+                            self.son_gecerli_kilit_t = None
+                            self.aktif_kilit_s = 0.0
 
                     gudum = self._konum_gudumu_calistir(simdiki_zaman, gt, ekran_kilit_hazir=ekran_kilit_hazir)
                     # Eger kamera da goruyorsa (veya GT FOV icindeyse) piksel hatasini logla
@@ -1391,6 +1563,23 @@ class AlpagutAvciTakip:
             self._ekran_ciz(frame, hedef_kutu, hedef_cx, hedef_cy, hedef_conf, ekran_cx, ekran_cy, gt, infer_ms)
             cv2.imshow(self.pencere_adi, frame)
 
+            if self.taktik_harita is not None:
+                avci_p_2d = np.array([gt["avci_x"], gt["avci_y"], gt["avci_z"]], dtype=np.float64)
+                avci_yaw_enu = math.radians(90.0 - float(self.otopilot.pusula))
+                tuval_2d = self.taktik_harita.kare_olustur(
+                    avci_pos=avci_p_2d,
+                    avci_yaw_rad=avci_yaw_enu,
+                    hedefler=self.gt_pose.aday_hedefleri_al(),
+                    aktif_hedef_adi=self.gt_pose.hedef_model,
+                    rapor=(self.hedef_secici.son_rapor if self.hedef_secici is not None else None),
+                    gudum_ozet=self.son_gudum_ozet,
+                    durum=self.durum,
+                    aktif_kilit_s=self.aktif_kilit_s,
+                    toplam_vurus=self.toplam_vurus_sayisi,
+                    hfov_rad=KAMERA_HFOV_RAD,
+                )
+                self.taktik_harita.goster(tuval_2d)
+
             tus = cv2.waitKey(1) & 0xFF
             if tus == ord('q') or tus == 27:
                 print("\n[BILGI] Cikis tusuna basildi.")
@@ -1426,6 +1615,16 @@ class AlpagutAvciTakip:
             cv2.drawMarker(frame, (gu, gv), (0, 220, 0), cv2.MARKER_DIAMOND, 14, 2)
             cv2.putText(frame, "GT", (gu + 10, gv - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 220, 0), 1)
 
+        # Coklu hedef modunda diger tespit edilen aday YOLO kutularini ince turuncu goster
+        if self.args.coklu_hedef and self.son_tum_kutular:
+            for item in self.son_tum_kutular:
+                akutu, acx, acy, aconf = item
+                if hedef_kutu is not None and akutu == hedef_kutu:
+                    continue
+                ax1, ay1, ax2, ay2 = akutu
+                cv2.rectangle(frame, (ax1, ay1), (ax2, ay2), (0, 180, 255), 1)
+                cv2.putText(frame, f"ADAY %{aconf*100:.0f}", (ax1, max(16, ay1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 180, 255), 1)
+
         # Hedef Kutusu
         cizilecek_kutu = hedef_kutu if hedef_kutu is not None else (self.son_hedef_kutu if self.durum == "KOMUT_TUTMA" else None)
         cizilecek_cx = hedef_cx if hedef_cx is not None else (self.son_hedef_cx if self.durum == "KOMUT_TUTMA" else None)
@@ -1438,8 +1637,45 @@ class AlpagutAvciTakip:
             cv2.circle(frame, (cizilecek_cx, cizilecek_cy), 5, kutu_renk, -1)
             cv2.line(frame, (ekran_cx, ekran_cy), (cizilecek_cx, cizilecek_cy), (255, 0, 0), 2)
 
-            etiket = f"HEDEF %{hedef_conf*100:.0f}" if self.durum != "KOMUT_TUTMA" else "KOMUT TUTMA"
+            hedef_etiket_ek = f" [{self.gt_pose.hedef_model}]" if self.args.coklu_hedef else ""
+            etiket = f"HEDEF %{hedef_conf*100:.0f}{hedef_etiket_ek}" if self.durum != "KOMUT_TUTMA" else "KOMUT TUTMA"
             cv2.putText(frame, etiket, (x1, max(20, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, kutu_renk, 2)
+
+        # Coklu hedef aktifse sag ustte Filo Hedef Radari paneli ciz
+        if self.hedef_secici is not None and self.hedef_secici.son_rapor:
+            rapor = self.hedef_secici.son_rapor[:6]
+            panel_w = 360
+            panel_x1 = w - panel_w - 10
+            panel_y2 = 42 + len(rapor) * 20 + 26
+            cv2.rectangle(frame, (panel_x1, 10), (w - 10, panel_y2), (10, 15, 20), -1)
+            cv2.rectangle(frame, (panel_x1, 10), (w - 10, panel_y2), (70, 130, 180), 1)
+            cv2.putText(
+                frame,
+                f"HEDEF RADARI ({len(self.hedef_secici.son_rapor)} IHA) | Vurus: {self.toplam_vurus_sayisi}",
+                (panel_x1 + 10, 30),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.48,
+                (0, 220, 255),
+                1,
+            )
+            for idx, r in enumerate(rapor):
+                yy = 52 + idx * 20
+                aktif_mi = (r["ad"] == self.hedef_secici.secili_hedef)
+                satir_renk = (0, 255, 100) if aktif_mi else ((140, 140, 140) if r["sogutmada"] else (220, 220, 220))
+                durum_ek = "TAKIP" if aktif_mi else (f"VUR:{r['vurus']}" if r["vurus"] > 0 else f"A:{r['burun_deg']:3.0f}*")
+                satir = f"{'*' if aktif_mi else ' '} {r['ad']:7s} {r['dist_m']:5.0f}m S:{r['skor']:4.0f} {durum_ek}"
+                cv2.putText(frame, satir, (panel_x1 + 10, yy), cv2.FONT_HERSHEY_SIMPLEX, 0.43, satir_renk, 1)
+            if self.aktif_kilit_s > 0.05:
+                kilit_yuzde = min(100, int((self.aktif_kilit_s / 4.0) * 100))
+                cv2.putText(
+                    frame,
+                    f"KILIT SAYACI: {self.aktif_kilit_s:.1f}s / 4.0s (%{kilit_yuzde})",
+                    (panel_x1 + 10, panel_y2 - 8),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.46,
+                    (0, 255, 255),
+                    1,
+                )
 
         # Sol Ust Bilgi Paneli (OSD)
         if self.durum in ["TAKIP", "TAKIP_KONUM"]:
@@ -1532,6 +1768,14 @@ def main():
                         help='2. ucak MAVLink portu (--hedef-kaynak mavlink icin)')
     parser.add_argument('--hedef-model', type=str, default=None,
                         help='Gazebo GT hedef model adi (otomatik: mavlink->mini_talon_vtail_2, gazebo->kukla)')
+    parser.add_argument('--coklu-hedef', action='store_true',
+                        help='Gazebo icindeki tum rakip IHA adaylarini dinleyip en uygun hedefi otomatik secer')
+    parser.add_argument('--hedef-prefix', type=str, default='kukla',
+                        help='Coklu hedef seciminde aday model isim oneki (varsayilan: kukla)')
+    parser.add_argument('--vurus-gecisi', action='store_true',
+                        help='Bir hedefte 4.0s kilit tamamlaninca sogutup siradaki en uygun hedefe gecer')
+    parser.add_argument('--taktik-harita', action='store_true',
+                        help='2B usten gorunus (Mission Planner benzeri) canli taktik radar penceresi acar')
     parser.add_argument('--hedef-hz', type=float, default=1.0,
                         help='Konum guncelleme frekansi Hz (Varsayilan: 1.0 Hz gercekci yarisma telemetrisi)')
     parser.add_argument('--ideal-mesafe', type=float, default=17.0,

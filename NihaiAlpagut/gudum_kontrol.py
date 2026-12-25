@@ -315,3 +315,143 @@ class IkinciUcakMavlinkAlici:
             self.son_guncelleme = time.time()
             yeni = True
         return yeni
+
+
+class CokluHedefSecici:
+    """
+    Yarisma senaryosunda havadaki birden fazla rakip IHA (5-6+ hedef) arasindan
+    geometrik olarak en uygun ve kilitlenmeye en elverisli hedefi secer.
+
+    Kriterler:
+      1. 3B Mesafe (cok uzak hedefler elenir, ideal yakalama koridoru odullendirilir)
+      2. Avci Burun Acisi (avcinin mevcut yonelimine yakin hedeflere daha hizli donulur)
+      3. Kuyruk / Aspect Acisi (arkasindan yakalanabilen hedefler kafa-kafaya hedeflere tercih edilir)
+      4. Irtifa Farki Cezasi + Hedef Sadakati (histerezis ile zirt-pirt hedef degisimi engellenir)
+      5. Vurus Sonrasi Sogutma (4s basarili kilitlenme alinan hedefe kisa sure puan kirilir)
+    """
+
+    def __init__(self, sadakat_bonusu=16.0, min_tutma_s=6.0, vurus_sogutma_s=75.0):
+        self.sadakat_bonusu = float(sadakat_bonusu)
+        self.min_tutma_s = float(min_tutma_s)
+        self.vurus_sogutma_s = float(vurus_sogutma_s)
+        self.secili_hedef = None
+        self.secim_zamani = 0.0
+        self.sogutma_bitis = {}     # hedef_adi -> sim_t
+        self.vurus_sayilari = {}    # hedef_adi -> int
+        self.son_rapor = []         # Skor sirali aday listesi (OSD icin)
+
+    def vurus_kaydet(self, hedef_adi: str, sim_t: float):
+        if not hedef_adi:
+            return
+        self.vurus_sayilari[hedef_adi] = self.vurus_sayilari.get(hedef_adi, 0) + 1
+        self.sogutma_bitis[hedef_adi] = float(sim_t) + self.vurus_sogutma_s
+        # Vurus tamamlaninca mevcut hedeften bir sonraki uygun hedefe hemen gecebilmek icin sureyi ac
+        self.secim_zamani = float(sim_t) - self.min_tutma_s
+
+    @staticmethod
+    def _vektor_acisi_deg(v1, v2) -> float:
+        n1 = float(np.linalg.norm(v1))
+        n2 = float(np.linalg.norm(v2))
+        if n1 < 1e-3 or n2 < 1e-3:
+            return 90.0
+        cos_a = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
+        return math.degrees(math.acos(cos_a))
+
+    def degerlendir_ve_sec(
+        self,
+        avci_pos: np.ndarray,
+        avci_vel: np.ndarray,
+        adaylar: dict,
+        sim_t: float,
+        aktif_kilit_s: float = 0.0,
+        yakin_mesafe_koruma_m: float = 65.0,
+    ):
+        """
+        adaylar: {ad: (pos_np3, vel_np3), ...}
+        Donus: (secili_ad, degisti_mi, sirali_rapor)
+        """
+        if not adaylar:
+            return self.secili_hedef, False, []
+
+        avci_v2 = np.array([avci_vel[0], avci_vel[1]], dtype=np.float64)
+        rapor = []
+        skorlar = {}
+
+        for ad, (h_pos, h_vel) in sorted(adaylar.items()):
+            delta = h_pos - avci_pos
+            dist_3d = float(np.linalg.norm(delta))
+            delta_2d = delta[:2]
+            h_v2 = h_vel[:2]
+
+            burun_acisi = self._vektor_acisi_deg(avci_v2, delta_2d)
+            kuyruk_acisi = self._vektor_acisi_deg(delta_2d, h_v2) if np.linalg.norm(h_v2) > 2.0 else 90.0
+            irtifa_farki = abs(float(h_pos[2] - avci_pos[2]))
+
+            # Ideal secim koridoru: 40-160m. Asiri yakin (<35m) hedefler sabit kanatla sollanacagi icin cezalandirilir
+            if dist_3d < 22.0:
+                mesafe_puan = -24.0
+            elif dist_3d < 40.0:
+                mesafe_puan = 42.0 * ((dist_3d - 22.0) / 18.0) - 8.0 * (1.0 - (dist_3d - 22.0) / 18.0)
+            else:
+                mesafe_puan = 42.0 * max(0.0, 1.0 - max(0.0, dist_3d - 45.0) / 360.0)
+            burun_puan = 33.0 * (1.0 - burun_acisi / 180.0)
+            kuyruk_puan = 25.0 * (1.0 - kuyruk_acisi / 180.0)
+            irtifa_ceza = min(12.0, irtifa_farki * 0.6)
+
+            vurus_adeti = self.vurus_sayilari.get(ad, 0)
+            sogutmada = float(sim_t) < self.sogutma_bitis.get(ad, -1.0)
+            # Hic vurulmamis hedeflere oncelik bonusu -> filodaki tum rakipleri sirayla tarar
+            vurulmamis_bonus = 18.0 if (vurus_adeti == 0 and not sogutmada) else 0.0
+
+            ham_skor = mesafe_puan + burun_puan + kuyruk_puan - irtifa_ceza + vurulmamis_bonus
+            # Henuz yerden kalkmamis hedefleri geri plana at
+            if h_pos[2] < 15.0:
+                ham_skor -= 35.0
+
+            eff_skor = ham_skor - (55.0 if sogutmada else 0.0)
+
+            skorlar[ad] = eff_skor
+            rapor.append({
+                "ad": ad,
+                "dist_m": dist_3d,
+                "burun_deg": burun_acisi,
+                "kuyruk_deg": kuyruk_acisi,
+                "skor": eff_skor,
+                "sogutmada": sogutmada,
+                "vurus": vurus_adeti,
+                "pos": h_pos,
+            })
+
+        rapor.sort(key=lambda x: x["skor"], reverse=True)
+        en_iyi = rapor[0]["ad"]
+        degisti = False
+
+        if self.secili_hedef is None or self.secili_hedef not in skorlar:
+            self.secili_hedef = en_iyi
+            self.secim_zamani = float(sim_t)
+            degisti = True
+        elif en_iyi != self.secili_hedef:
+            mevcut_kayit = next(r for r in rapor if r["ad"] == self.secili_hedef)
+            mevcut_skor = mevcut_kayit["skor"]
+            yeni_skor = skorlar[en_iyi]
+            gecen_tutma = float(sim_t) - self.secim_zamani
+
+            # Yakin takip veya aktif kilit suruyorsa (ve hedef sogutmada degilse) kilidi bozma
+            kilit_korumasi = (
+                (not mevcut_kayit["sogutmada"])
+                and (
+                    aktif_kilit_s >= 0.4
+                    or (mevcut_kayit["dist_m"] <= yakin_mesafe_koruma_m and mevcut_kayit["burun_deg"] <= 70.0)
+                    or gecen_tutma < self.min_tutma_s
+                )
+            )
+            if (not kilit_korumasi) and (
+                mevcut_kayit["sogutmada"] or (yeni_skor > mevcut_skor + self.sadakat_bonusu)
+            ):
+                self.secili_hedef = en_iyi
+                self.secim_zamani = float(sim_t)
+                degisti = True
+
+        self.son_rapor = rapor
+        return self.secili_hedef, degisti, rapor
+
