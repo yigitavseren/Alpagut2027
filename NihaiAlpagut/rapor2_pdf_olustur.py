@@ -35,6 +35,8 @@ pdfmetrics.registerFontFamily(
 
 
 class NumberedCanvas(canvas.Canvas):
+    footer_label = "NKÜ Bilgisayar Mühendisliği | Bitirme Projesi İlerleme Raporu 2 – Alpagut"
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._saved_page_states = []
@@ -58,7 +60,7 @@ class NumberedCanvas(canvas.Canvas):
         self.drawString(
             12 * mm,
             8 * mm,
-            "NKÜ Bilgisayar Mühendisliği | Bitirme Projesi İlerleme Raporu 2 – Alpagut",
+            self.footer_label,
         )
         self.drawRightString(A4[0] - 12 * mm, 8 * mm, f"Sayfa {self._pageNumber} / {page_count}")
         self.setStrokeColor(colors.HexColor("#D0D7DE"))
@@ -148,7 +150,7 @@ def build_table(rows, styles, available_width):
     ncols = len(header_row)
 
     # First metadata table uses custom clean styling
-    is_meta_table = ncols == 2 and header_row[0].startswith("Rapor No")
+    is_meta_table = ncols == 2 and (header_row[0].startswith("Rapor No") or "Bilgi Alanı" in header_row[0])
     cell_font = 6.7 if ncols >= 7 else (7.1 if ncols >= 5 else 7.5)
     hdr_font = 6.8 if ncols >= 7 else 7.4
 
@@ -391,6 +393,11 @@ def create_pdf_from_markdown(md_path: str, pdf_path: str):
         # Regular paragraph
         story.append(Paragraph(md_inline_to_rml(line), styles["body"]))
         i += 1
+
+    if "BILGI_FORMU" in os.path.basename(md_path).upper():
+        NumberedCanvas.footer_label = "NKÜ Bilgisayar Mühendisliği | Bitirme Projesi Bilgi Formu – Alpagut"
+    else:
+        NumberedCanvas.footer_label = "NKÜ Bilgisayar Mühendisliği | Bitirme Projesi İlerleme Raporu 2 – Alpagut"
 
     doc.build(story, canvasmaker=NumberedCanvas)
     print(f"[BASARILI] PDF olusturuldu: {pdf_path}")
