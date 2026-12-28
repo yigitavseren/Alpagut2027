@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Alpagut NKU A3 Dikey Poster Olusturucu (poster_olustur.py)
+NKU A3 Dikey Poster Olusturucu (poster_olustur.py)
 
 Bolum sablonu (NKU_BM_Poster_Sablonu_A3_Dikey.pptx) uzerinde:
   - 300 DPI bilimsel grafikleri ve akis diyagramini uretir,
@@ -38,8 +38,8 @@ from reportlab.platypus import Paragraph, Table, TableStyle
 SABLON_PPTX = "/home/yigit-avseren/.gemini/antigravity/brain/26bbd14b-254c-44d8-87dc-5fa6130f94c4/.user_uploaded/media_1797502493324_4d255046.pptx"
 PROJE_DIZIN = Path("/home/yigit-avseren/Desktop/siha-merkez-yazilim/NihaiAlpagut")
 GORSEL_DIZIN = PROJE_DIZIN / "poster_gorselleri"
-CIKTI_PPTX = PROJE_DIZIN / "ALPAGUT_NKU_Poster_A3.pptx"
-CIKTI_PDF = PROJE_DIZIN / "ALPAGUT_NKU_Poster_A3.pdf"
+CIKTI_PPTX = PROJE_DIZIN / "NKU_Savasan_IHA_Poster_A3.pptx"
+CIKTI_PDF = PROJE_DIZIN / "NKU_Savasan_IHA_Poster_A3.pdf"
 
 GITHUB_URL = "https://github.com/Alpagut-2027/siha-merkez-yazilim"
 
@@ -460,7 +460,7 @@ def build_pptx(qr_path: Path, veri_fig: Path, yontem_fig: Path, deney_fig: Path)
     set_shape_paragraphs(shapes["Text 3"], [""])  # Resim 68 logo zaten var
     set_shape_paragraphs(shapes["Text 5"], [""])  # QR eklenecek
     set_shape_paragraphs(shapes["Text 8"], [
-        {"text": "ALPAGUT: Sabit Kanatlı İHA için Derin Öğrenme ve 3B Kalman", "bold": True, "sz": 1650, "color": "FFFFFF", "align": "ctr"},
+        {"text": "Sabit Kanatlı İHA için Derin Öğrenme ve 3B Kalman", "bold": True, "sz": 1650, "color": "FFFFFF", "align": "ctr"},
         {"text": "Destekli Otonom Çoklu Hava Hedefi Takip ve Kilitlenme Sistemi", "bold": True, "sz": 1650, "color": "FFFFFF", "align": "ctr"},
     ])
     set_shape_paragraphs(shapes["Text 9"], [
@@ -574,10 +574,10 @@ def build_pptx(qr_path: Path, veri_fig: Path, yontem_fig: Path, deney_fig: Path)
 
     # Footer
     set_shape_paragraphs(shapes["Text 63"], [
-        {"text": "📧 github.com/Alpagut-2027/siha-merkez-yazilim   |   📍 NKÜ Çorlu Mühendislik Fakültesi, Tekirdağ", "sz": 760, "color": "FFFFFF"},
+        {"text": "📍 Bilgisayar Mühendisliği Bölümü   |   NKÜ Çorlu Mühendislik Fakültesi, Tekirdağ", "sz": 760, "color": "FFFFFF"},
     ])
     set_shape_paragraphs(shapes["Text 64"], [
-        {"text": "Alpagut Savaşan İHA Bitirme Projesi  ·  Danışman: Prof. Dr. Erdinç UZUN  ·  Aralık 2026", "sz": 760, "color": "E2E8F0", "align": "r"},
+        {"text": "Savaşan İHA Bitirme Projesi  ·  Danışman: Prof. Dr. Erdinç UZUN  ·  Aralık 2026", "sz": 760, "color": "E2E8F0", "align": "r"},
     ])
 
     # Gorselleri ppt/media altina ve iliskilere ekle
@@ -652,7 +652,7 @@ def build_a3_pdf_mirror(qr_path: Path, veri_fig: Path, yontem_fig: Path, deney_f
     c.drawCentredString(W / 2, H - 0.54 * inch, "Çorlu Mühendislik Fakültesi – Bilgisayar Mühendisliği Bölümü")
     c.setFont("DSB", 13.8)
     c.setFillColor(colors.white)
-    c.drawCentredString(W / 2, H - 0.88 * inch, "ALPAGUT: Sabit Kanatlı İHA için Derin Öğrenme ve 3B Kalman")
+    c.drawCentredString(W / 2, H - 0.88 * inch, "Sabit Kanatlı İHA için Derin Öğrenme ve 3B Kalman")
     c.drawCentredString(W / 2, H - 1.12 * inch, "Destekli Otonom Çoklu Hava Hedefi Takip ve Kilitlenme Sistemi")
     c.setFont("DSB", 9.8)
     c.drawCentredString(W / 2, H - 1.43 * inch, "Yiğit AVSEREN (2230656011)   ·   Tunahan MUTLU (2230656613)")
@@ -792,8 +792,8 @@ def build_a3_pdf_mirror(qr_path: Path, veri_fig: Path, yontem_fig: Path, deney_f
     c.rect(0, 0.52 * inch, W, 0.06 * inch, stroke=0, fill=1)
     c.setFillColor(colors.white)
     c.setFont("DS", 7.8)
-    c.drawString(0.30 * inch, 0.22 * inch, "github.com/Alpagut-2027/siha-merkez-yazilim   |   NKÜ Çorlu Mühendislik Fakültesi, Tekirdağ")
-    c.drawRightString(W - 0.30 * inch, 0.22 * inch, "Alpagut Savaşan İHA Bitirme Projesi  ·  Danışman: Prof. Dr. Erdinç UZUN  ·  Aralık 2026")
+    c.drawString(0.30 * inch, 0.22 * inch, "Bilgisayar Mühendisliği Bölümü   |   NKÜ Çorlu Mühendislik Fakültesi, Tekirdağ")
+    c.drawRightString(W - 0.30 * inch, 0.22 * inch, "Savaşan İHA Bitirme Projesi  ·  Danışman: Prof. Dr. Erdinç UZUN  ·  Aralık 2026")
 
     c.showPage()
     c.save()
