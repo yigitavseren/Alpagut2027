@@ -41,7 +41,7 @@ GORSEL_DIZIN = PROJE_DIZIN / "poster_gorselleri"
 CIKTI_PPTX = PROJE_DIZIN / "NKU_Savasan_IHA_Poster_A3.pptx"
 CIKTI_PDF = PROJE_DIZIN / "NKU_Savasan_IHA_Poster_A3.pdf"
 
-GITHUB_URL = "https://github.com/Alpagut-2027/siha-merkez-yazilim"
+GITHUB_URL = "https://github.com/yigitavseren/Alpagut2027"
 
 
 def generate_qr_png(url: str, out_path: Path, box_px: int = 440):
@@ -70,7 +70,7 @@ def generate_qr_png(url: str, out_path: Path, box_px: int = 440):
     finally:
         lib.QRcode_free(qr_ptr)
 
-    border = 3
+    border = 4
     total = w + 2 * border
     cell = max(4, box_px // total)
     img_sz = total * cell
@@ -81,13 +81,13 @@ def generate_qr_png(url: str, out_path: Path, box_px: int = 440):
             if raw[r * w + c]:
                 x0 = (c + border) * cell
                 y0 = (r + border) * cell
-                draw.rectangle([x0, y0, x0 + cell - 1, y0 + cell - 1], fill=(13, 59, 102))
+                draw.rectangle([x0, y0, x0 + cell - 1, y0 + cell - 1], fill=(0, 0, 0))
 
-    # Alt kisma kucuk etiket seridi ekle
-    canvas_img = Image.new("RGB", (img_sz, img_sz + 34), "white")
+    # Alt kisma net etiket seridi ekle
+    canvas_img = Image.new("RGB", (img_sz, img_sz + 32), "white")
     canvas_img.paste(img, (0, 0))
     d2 = ImageDraw.Draw(canvas_img)
-    d2.text((max(8, img_sz // 2 - 64), img_sz + 8), "GitHub Repo & Kodlar", fill=(13, 59, 102))
+    d2.text((max(8, img_sz // 2 - 58), img_sz + 6), "GitHub Repo & Kodlar", fill=(13, 59, 102))
     canvas_img.save(out_path, dpi=(300, 300))
 
 
