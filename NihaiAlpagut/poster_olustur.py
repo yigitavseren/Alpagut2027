@@ -157,39 +157,30 @@ def generate_veri_dagilimi_fig(out_path: Path):
     ax3.set_yticks([])
     ax3.set_title("Gercek IHA Veri Ornegi", fontsize=7.0, fontweight="bold", color="#0D3B66", pad=3)
 
-    # Sag Alt: Gazebo sentetik veri ornegi + GT kutusu
+    # Sag Alt: Gazebo sentetik/tespit ornegi (en net V-Tail yakalamasi + yakin kadraj + gercek YOLO kutusu)
     ax4 = fig.add_subplot(gs[1, 1])
-    gz_imgs = sorted(glob.glob(str(PROJE_DIZIN / "gazebo_veriseti/images/gz_hipodrom_*.jpg")))
-    if gz_imgs:
-        # Yakin/orta mesafede hedefin net gorundugu bir kare sec (label kutu genisligine gore)
-        pick_g = gz_imgs[len(gz_imgs) // 2]
-        best_bw = -1.0
-        for cand in gz_imgs[::4]:
-            lc = Path(str(cand).replace("/images/", "/labels/")).with_suffix(".txt")
-            if lc.exists():
-                txt = lc.read_text().strip().splitlines()
-                if txt:
-                    bw_v = float(txt[0].split()[3])
-                    if 0.03 <= bw_v <= 0.14 and bw_v > best_bw:
-                        best_bw = bw_v
-                        pick_g = cand
-        im2 = Image.open(pick_g).convert("RGB")
+    pick_g = PROJE_DIZIN / "gazebo_veriseti/images/gz_hipodrom_20261216_142803_001701.jpg"
+    if not pick_g.exists():
+        gz_imgs = sorted(glob.glob(str(PROJE_DIZIN / "gazebo_veriseti/images/gz_hipodrom_*.jpg")))
+        pick_g = Path(gz_imgs[len(gz_imgs) // 2]) if gz_imgs else None
+    if pick_g and pick_g.exists():
+        im_full = Image.open(pick_g).convert("RGB")
+        # 1280x720 icinde ucak [316, 219, 437, 299] civarinda -> V-Tail ucagi daha yakin ve net gosteren kadraj
+        crop_x1, crop_y1, crop_x2, crop_y2 = 215, 135, 540, 365
+        im2 = im_full.crop((crop_x1, crop_y1, crop_x2, crop_y2))
         ax4.imshow(im2)
-        lbl_g = Path(str(pick_g).replace("/images/", "/labels/")).with_suffix(".txt")
-        if lbl_g.exists():
-            iw2, ih2 = im2.size
-            for line in lbl_g.read_text().strip().splitlines():
-                parts = line.split()
-                if len(parts) == 5:
-                    _, xc, yc, bw, bh = map(float, parts)
-                    rect = patches.Rectangle(
-                        ((xc - bw / 2) * iw2, (yc - bh / 2) * ih2),
-                        bw * iw2, bh * ih2, linewidth=1.4, edgecolor="#EF4444", facecolor="none"
-                    )
-                    ax4.add_patch(rect)
+        # best.pt gercek tespiti: [316, 219, 437, 299] conf=%79 (crop koordinatinda)
+        bx1, by1, bx2, by2 = 316 - crop_x1, 219 - crop_y1, 437 - crop_x1, 299 - crop_y1
+        rect = patches.Rectangle((bx1, by1), bx2 - bx1, by2 - by1, linewidth=1.7, edgecolor="#EF4444", facecolor="none")
+        ax4.add_patch(rect)
+        ax4.text(
+            bx1, max(12, by1 - 6), "HEDEF %79",
+            fontsize=5.8, fontweight="bold", color="white",
+            bbox=dict(boxstyle="square,pad=0.18", facecolor="#EF4444", edgecolor="none"),
+        )
     ax4.set_xticks([])
     ax4.set_yticks([])
-    ax4.set_title("Gazebo Sentetik (GT Etiketli)", fontsize=7.0, fontweight="bold", color="#0D3B66", pad=3)
+    ax4.set_title("Gazebo Yakalama (best.pt %79)", fontsize=7.0, fontweight="bold", color="#0D3B66", pad=3)
 
     fig.subplots_adjust(left=0.10, right=0.98, top=0.90, bottom=0.14)
     fig.savefig(out_path, dpi=300)
@@ -701,93 +692,98 @@ def build_a3_pdf_mirror(qr_path: Path, veri_fig: Path, yontem_fig: Path, deney_f
             ih = img_h_in if img_h_in is not None else (top_in + h_in - it - 0.08)
             c.drawImage(str(image_path), (x_in + 0.08) * inch, y_top(it, ih), width=(w_in - 0.16) * inch, height=ih * inch, preserveAspectRatio=True, anchor="c")
 
-    # Sol Sutun
-    draw_card(0.30, 2.30, 5.46, 2.60, "ÖZET", [
-        "Bu çalışma, TEKNOFEST Savaşan İHA konseptinde sabit kanatlı bir avcı İHA'nın gökyüzündeki tekli ve çoklu rakip İHA'ları gerçek zamanlı algılayıp **4.0 s kesintisiz Vuruş Alanı** içinde takip etmesini sağlamaktadır.",
-        "Klasik yalnızca-görüntü (IBVS/PID) güdümünde uzak hedef kaybı ve CPU çıkarım bloklaması (2.2 FPS) yaşandığından; sistem **Asenkron YOLOv8n (imgsz=960)**, **3B Sabit Hızlı Kalman Filtresi**, **Orantılı Seyrüsefer (PN)** ve 6 İHA arasından en uygun hedefi seçen **CokluHedefSecici** mimarisiyle yenilenmiştir.",
-        "Gazebo + ArduPlane 6-DOF SITL testlerinde domain-uyarlı model **mAP@50'yi %2.05'ten %76.36'ya**, ana kontrol döngüsü hızını **730 FPS'ye (1.4 ms)** çıkarmış; uzun koşuda **109 adet 4s kilit (%88.79 Recall)** elde edilmiştir.",
-    ])
-    draw_card(0.30, 5.03, 5.46, 1.78, "GİRİŞ VE MOTİVASYON", [
-        "• **Problem:** Sabit kanatlı İHA'lar havada duramadığından keskin dönüş ve hız farklarında küçük hava hedefleri kameradan kolayca çıkmaktadır.",
-        "• **Kısıtlar:** Yalnızca gerçek verilerle eğitilen YOLO modelleri simülasyonda başarısız kalmakta (%2.05 mAP@50); senkron CPU çıkarımı (~250–458 ms) döngüyü kilitlemektedir.",
-        "• **Katkımız:** Gazebo sentetik domain uyarlaması, **>500 FPS asenkron algılama**, 3B Kalman+PN, rüzgar/çift uçak testleri ve 6 İHA'lı filo seçimi + 2B Taktik Radar geliştirilmiştir.",
-    ])
-    draw_card(0.30, 6.93, 5.46, 1.38, "İLGİLİ ÇALIŞMALAR", [
-        "• **Chaumette & Hutchinson (2006):** IBVS Jacobian kısıtları — kanatlı İHA'da hibrit 3B güdüm gerektirir.",
-        "• **Welch & Bishop (1995):** Gürültülü 1 Hz konumlarda 6-durumlu sabit hızlı Kalman kestirimi.",
+    # Sol Sutun (yukseklik ve punto oranlari tam dolu ve dengeli olacak sekilde ayarlandi)
+    draw_card(0.30, 2.28, 5.46, 2.24, "ÖZET", [
+        "Bu çalışma, TEKNOFEST Savaşan İHA görevinde sabit kanatlı bir avcı İHA'nın (Mini Talon V-Tail) tekli ve çoklu rakip İHA'ları gerçek zamanlı algılayıp **4.0 s kesintisiz Vuruş Alanı** içinde takip etmesini sağlamaktadır.",
+        "Yalnızca-görüntü (IBVS/PID) güdümünde uzak hedef kaybı ve CPU çıkarım bloklaması (2.2 FPS) yaşandığından; sistem **Asenkron YOLOv8n (imgsz=960)**, **3B Sabit Hızlı Kalman Filtresi**, **Orantılı Seyrüsefer (PN)** ve 6 İHA arasından en uygun hedefi seçen **CokluHedefSecici** mimarisiyle yenilenmiştir.",
+        "Gazebo + ArduPlane 6-DOF SITL testlerinde domain-uyarlı model **mAP@50'yi %2.05'ten %76.36'ya**, ana döngü hızını **730 FPS'ye (1.4 ms)** çıkarmış; uzun uçuşta **109 adet 4 s kilit (%88.79 Recall, 6.59 m MAE)** başarılmıştır.",
+    ], font_sz=8.4, leading=11.4)
+    draw_card(0.30, 4.63, 5.46, 1.66, "GİRİŞ VE MOTİVASYON", [
+        "• **Problem:** Sabit kanatlı İHA'lar havada asılı kalamadığından keskin dönüş ve hız farklarında küçük hava hedefleri kameradan hızla çıkmaktadır.",
+        "• **Mevcut Kısıtlar:** Gerçek verilerle eğitilen modeller simülasyonda başarısız kalmakta (%2.05 mAP@50); senkron çıkarım (~250–458 ms) döngüyü kilitlemektedir.",
+        "• **Katkımız:** Sentetik domain uyarlaması, **>500 FPS asenkron algılama**, 3B Kalman+PN, rüzgar/çift uçak doğrulaması ve 6-İHA filo seçimi + 2B Taktik Radar sunulmuştur.",
+    ], font_sz=8.2, leading=11.0)
+    draw_card(0.30, 6.40, 5.46, 1.72, "İLGİLİ ÇALIŞMALAR", [
+        "• **Chaumette & Hutchinson (2006):** IBVS Jacobian kısıtları — sabit kanatta hibrit 3B güdüm gerektirir.",
+        "• **Welch & Bishop (1995):** Gürültülü 1 Hz konumlarda 6-durumlu doğrusal Kalman durum kestirimi.",
         "• **Park vd. (2004) & Beard & McLain (2012):** Kanatlı İHA L1/PN güdümü ve ArduPilot TECS kontrolü.",
-        "**Boşluk:** Küçük hava hedefi + 1 Hz telemetri + çoklu hedef seçimi 6-DOF ablasyonlarıyla kapatılmıştır.",
-    ], font_sz=7.1, leading=9.1)
-    draw_card(0.30, 8.42, 5.46, 1.28, "VERİ KÜMESİ", [
-        "• **Kaynaklar:** **siha_dataset** (4.524 gerçek İHA karesi) + Gazebo GT izüşümlü **gazebo_veriseti** (326 kare).",
-        "• **Bölme:** `siha_dataset` %80.1 Eğitim / %15.0 Doğrulama / %5.0 Test; Gazebo kaçış manevraları doğrulamada tutuldu.",
-        "• **Ön İşleme & Eşik:** RTX 4060'ta `imgsz=960` karma eğitim (80 ep.); PR taramasıyla `--conf = 0.14` seçilmiştir.",
-    ])
-    draw_card(0.30, 9.82, 5.46, 3.44, "VERİ DAĞILIMI / ÖRNEK GÖRSELLER", image_path=veri_fig, img_top_in=10.22, img_h_in=2.92)
-    draw_card(0.30, 13.40, 5.46, 2.48, "DENEYSEL KURULUM", [
-        "• **Simülasyon & Otopilot:** Gazebo Harmonic 6-DOF + **ArduPlane V4.7 SITL** (`mini_talon_vtail`, 63° HFOV, pitotsuz TECS `12–22 m/s`).",
-        "• **Donanım:** Eğitim **RTX 4060 GPU**; canlı uçuş/çıkarım **Intel i7-13650HX CPU (8 çekirdek, 7.7 GB RAM, CUDA: False)**.",
-        "• **Senaryolar:** Hipodrom, Kaçış, Rastgele (`seed=42,101,202`, n=3), **4.95 m/s Rüzgar**, **Çift ArduPlane** (`-I1`) ve **6-İHA Sürüsü**.",
-        "• **Metrikler:** TEKNOFEST 4.0 s Kilit (%50x%50 Vuruş Alanı, `<=20.9 m`), FOV Recall, Piksel RMSE, Mesafe MAE, Gecikme (ms).",
-    ])
+        "• **Rozantsev vd. (2017) & Zheng vd. (2021):** Havadan havaya küçük İHA görsel tespiti (radar yük kısıtı).",
+        "**Araştırma Boşluğu:** Küçük hedef + 1 Hz telemetri + çoklu hedef seçimi 6-DOF ablasyonlarıyla kapatılmıştır.",
+    ], font_sz=7.45, leading=9.8)
+    draw_card(0.30, 8.23, 5.46, 1.38, "VERİ KÜMESİ", [
+        "• **Kaynaklar:** **siha_dataset** (4.524 gerçek İHA karesi, tek sınıf) + Gazebo GT izüşümlü **gazebo_veriseti** (326 kare).",
+        "• **Sızıntısız Bölme:** siha_dataset %80.1 Eğitim / %15.0 Doğrulama / %5.0 Test; Gazebo kaçış manevraları doğrulamada tutuldu.",
+        "• **Ön İşleme & Eşik:** RTX 4060'ta imgsz=960 karma eğitim (80 ep.); PR taramasıyla conf = 0.14 (FP/kare=0.244) seçildi.",
+    ], font_sz=8.2, leading=11.0)
+    draw_card(0.30, 9.72, 5.46, 3.52, "VERİ DAĞILIMI / ÖRNEK GÖRSELLER", image_path=veri_fig, img_top_in=10.12, img_h_in=3.02)
+    draw_card(0.30, 13.35, 5.46, 2.51, "DENEYSEL KURULUM", [
+        "• **Simülasyon & Otopilot:** Gazebo Harmonic 6-DOF + **ArduPlane V4.7 SITL** (mini_talon_vtail, 63° HFOV, pitotsuz ARSPD_TYPE=0 TECS, 12–22 m/s).",
+        "• **Test Donanımı:** Karma eğitim **RTX 4060 GPU**; canlı çıkarım ve uçuşlar **Intel i7-13650HX CPU (8 çekirdek, 7.7 GB RAM, CUDA: False)** üzerinde koşuldu.",
+        "• **Senaryolar:** Hipodrom, Kaçış, Rastgele (seed=42,101,202, n=3 tekrar), **4.95 m/s Rüzgar**, **Çift ArduPlane** (-I1) ve **6-İHA Sürüsü**.",
+        "• **Değerlendirme:** TEKNOFEST 4.0 s Kilit (%50x%50 Vuruş Alanı, <=20.9 m), FOV-İçi Recall, Piksel RMSE (Det/GT), Mesafe MAE ve gecikme kırılımı.",
+        "• **Ablasyon Parametreleri:** Kalman (Açık/Kapalı), KOMUT_TUTMA (0.0 vs 0.85 s), Görüntü Derotasyonu ve Hibrit vs Konum Güdümü.",
+    ], font_sz=8.1, leading=11.0)
 
     # Sag Sutun
-    draw_card(5.94, 2.30, 5.46, 3.07, "ÖNERİLEN YÖNTEM", [
-        "• **Asenkron Algılama:** YOLOv8n (`imgsz=960`) arka plan iş parçacığında (`242 ms`) çalışır; güdüm döngüsü **`1.4–1.6 ms` (>620 FPS)** akar.",
-        "• **Çoklu Hedef Seçici & Kalman:** `1 Hz` adayları Mesafe (`40–160 m`), Burun/Kuyruk açısı ve histerezis ile puanlar; **Kalman** ara konumları kestirir.",
-        "• **PN Güdümü & Gökyüzü Ofseti:** `irtifa_ofset_m = -1.2 m` ile hedef parlak gökyüzünde tutulur; `<= 34 m` fren kilidiyle `HIZ_ESIT` uygulanır.",
-    ], image_path=yontem_fig, img_top_in=3.86, img_h_in=1.42)
+    draw_card(5.94, 2.28, 5.46, 3.22, "ÖNERİLEN YÖNTEM", [
+        "• **Asenkron Algılama:** YOLOv8n (imgsz=960) ayrı thread'de (242 ms) çalışır; ana kontrol döngüsü **1.4–1.6 ms (>620 FPS)** akar.",
+        "• **Çoklu Hedef Seçici & Kalman:** 1 Hz adayları Mesafe (40–160 m), Burun/Kuyruk açısı ve histerezisle puanlar; **Kalman** ara konumları kestirir.",
+        "• **PN Güdümü & Gökyüzü Ofseti:** irtifa_ofset_m = -1.2 m ile hedef parlak gökyüzünde tutulur; <= 34 m fren kilidiyle HIZ_ESIT (~14 m/s) uygulanır.",
+    ], image_path=yontem_fig, img_top_in=3.86, img_h_in=1.54, font_sz=8.2, leading=11.0)
 
-    draw_card(5.94, 5.52, 5.46, 3.03, "DENEYSEL SONUÇLAR")
-    # Tablo cizimi
-    th = ParagraphStyle("TH", fontName="DSB", fontSize=7.4, leading=9.5, textColor=colors.white, alignment=1)
-    tc = ParagraphStyle("TC", fontName="DS", fontSize=7.3, leading=9.2, textColor=colors.HexColor("#1E293B"), alignment=1)
-    tcb = ParagraphStyle("TCB", fontName="DSB", fontSize=7.3, leading=9.2, textColor=colors.HexColor("#0D3B66"), alignment=1)
+    draw_card(5.94, 5.62, 5.46, 3.12, "DENEYSEL SONUÇLAR")
+    # 5 satirli tablo cizimi
+    th = ParagraphStyle("TH", fontName="DSB", fontSize=7.3, leading=9.2, textColor=colors.white, alignment=1)
+    tc = ParagraphStyle("TC", fontName="DS", fontSize=7.1, leading=8.9, textColor=colors.HexColor("#1E293B"), alignment=1)
+    tcb = ParagraphStyle("TCB", fontName="DSB", fontSize=7.1, leading=8.9, textColor=colors.HexColor("#0D3B66"), alignment=1)
     tdata = [
         [Paragraph("Yöntem / Senaryo", th), Paragraph("4s Kilit (YOLO / GT)", th), Paragraph("Recall", th), Paragraph("Döngü / MAE", th)],
         [Paragraph("Saf PID Baz (v1, tutma=0)", tc), Paragraph("3 / 0 (%22.8 / %0)", tc), Paragraph("%55.94", tc), Paragraph("1.4ms / 106.8m", tc)],
         [Paragraph("Kalman Kapalı (--no-kalman)", tc), Paragraph("1 / 0 (%29.5 / %10.4)", tc), Paragraph("%62.22", tc), Paragraph("1.6ms / 18.47m", tc)],
+        [Paragraph("6-İHA Sürüsü v2 (4 Hedef)", tc), Paragraph("12 / 7 (%19.5 / %11.7)", tc), Paragraph("%68.99", tc), Paragraph("1.6ms / 28.23m", tc)],
         [Paragraph("Önerilen v2 + Uzun Demo", tcb), Paragraph("109 / 101 (%44.2 / %39.6)", tcb), Paragraph("%88.79", tcb), Paragraph("1.4ms / 6.59m", tcb)],
     ]
     tbl = Table(tdata, colWidths=[1.88 * inch, 1.38 * inch, 0.72 * inch, 1.20 * inch])
     tbl.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0D3B66")),
-        ("BACKGROUND", (0, 3), (-1, 3), colors.HexColor("#E8F4F8")),
+        ("BACKGROUND", (0, 4), (-1, 4), colors.HexColor("#E8F4F8")),
         ("INNERGRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
         ("BOX", (0, 0), (-1, -1), 0.8, colors.HexColor("#0D3B66")),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 3),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
     ]))
-    tw, th_val = tbl.wrapOn(c, 5.20 * inch, 1.40 * inch)
-    tbl.drawOn(c, 6.08 * inch, y_top(5.96, th_val / inch))
+    tw, th_val = tbl.wrapOn(c, 5.20 * inch, 1.50 * inch)
+    tbl.drawOn(c, 6.08 * inch, y_top(6.02, th_val / inch))
 
     # Ablasyon ozel ozet
-    cur_y = 5.98 + th_val / inch + 0.08
-    st_abl = ParagraphStyle("ABL", fontName="DS", fontSize=7.5, leading=10.0, textColor=colors.HexColor("#1E293B"), spaceAfter=2)
+    cur_y = 6.04 + th_val / inch + 0.08
+    st_abl = ParagraphStyle("ABL", fontName="DS", fontSize=7.6, leading=10.2, textColor=colors.HexColor("#1E293B"), spaceAfter=2.2)
     for line in [
-        "<b>Çoklu Tekrar (n=3, Ort ± Std) &amp; Ek Doğrulamalar:</b>",
+        "<b>Çoklu Tekrar (n=3, Ort ± Std) &amp; Zorlu Doğrulamalar:</b>",
         "• <b>Hipodrom:</b> %37.0±8.7 YOLO (%32.2±6.5 GT) | <b>Kaçış:</b> %60.1±21.2 Recall | <b>Rastgele:</b> %14.3±10.2",
         "• <b>KOMUT_TUTMA (0.85 s):</b> Gereksiz ARAMA düşüşü 337→157 (-%53.4); Det RMSE 240.9→145.6 px (-%39.6).",
-        "• <b>Zorlu Koşullar:</b> 4.95 m/s rüzgar (%48.1 Recall); Çift ArduPlane 20.2 m; <b>6-İHA Sürüsü v2:</b> 290.8 px (4 hedef).",
+        "• <b>Rüzgar &amp; Çift Uçak:</b> 4.95 m/s rüzgarda %48.1 Recall; Çift ArduPlane'de 20.2 m kuyruk takibi (%66.6 Recall).",
     ]:
         p = Paragraph(line, st_abl)
         _, ph = p.wrap(5.18 * inch, 1.2 * inch)
         p.drawOn(c, 6.08 * inch, y_top(cur_y, ph / inch))
         cur_y += ph / inch + 0.02
 
-    draw_card(5.94, 8.70, 5.46, 2.00, "GRAFİKLER || GÖRSELLER", image_path=deney_fig, img_top_in=9.05, img_h_in=1.60)
-    draw_card(5.94, 10.85, 5.46, 1.45, "TARTIŞMA", [
-        "• **Domain Uyumu:** Yalnızca gerçek veride (%2.05 mAP@50) kalan model, 326 Gazebo karesi + `imgsz=960` ile %76.36'ya sıçramıştır.",
-        "• **Kalman & Tutma Katkısı:** Kalman kapalıyken GT kilit `15–19'dan 0'a` düşmüş; `0.85 s` tamponu kopmalarda mod geçişini yarıya kesmiştir.",
-        "• **Kısıtlar:** `4.95 m/s` yan rüzgarda yengeç açısı kaynaklı yatay kayma (`342 px`) ve 6-İHA geçişlerinde keskin dönüş eğilimi gözlenmiştir.",
-    ])
-    draw_card(5.94, 12.45, 5.46, 3.42, "SONUÇ VE GELECEK ÇALIŞMA", [
-        "• **Sonuç 1 (Algılama & Hız):** Asenkron YOLOv8n (`imgsz=960`) ve `-1.2 m` gökyüzü ofsetiyle **%88.79 Recall**, **1.4 ms döngü (730 FPS)** ve **109 adet 4s kilit** başarılmıştır.",
-        "• **Sonuç 2 (İstatistik & Filo):** 3 senaryo tekrarları, çift gerçek 6-DOF ArduPlane takibi (`20.2 m`) ve 6 uçaklı sürü seçimi + 2B Taktik Radar doğrulanmıştır.",
-        "• **Gelecek Çalışma — ÇMF-AI-LAB:** Aynı karma veri kümesinde **YOLOv8n / s / m** ve `640 vs 960` eğitim kıyası.",
-        "• **Gelecek Çalışma — Gömülü & Kontrol:** **Jetson / RPi** üzerinde ONNX/TensorRT gecikme ölçümü, yan rüzgar L1 telafisi ve çoklu-hedef ön-konu (`< 65°`) yumuşatması.",
-    ])
+    draw_card(5.94, 8.86, 5.46, 2.18, "GRAFİKLER || GÖRSELLER", image_path=deney_fig, img_top_in=9.22, img_h_in=1.74)
+    draw_card(5.94, 11.16, 5.46, 1.82, "TARTIŞMA", [
+        "• **Domain Uyumu:** Yalnızca gerçek veride (%2.05 mAP@50) kalan model, 326 Gazebo karesi + imgsz=960 karma eğitimiyle %76.36'ya sıçramıştır.",
+        "• **Kalman & Tutma Katkısı:** Kalman kapalıyken GT 4s kilit 15–19'dan 0'a çökmüş; 0.85 s tamponu ise kısa kopmalarda mod geçişini yarıya kesmiştir.",
+        "• **Çoklu Hedef İyileştirmesi:** Yanlış kutu eşleme engeli ve < 35 m sollama cezası sonrası 6-İHA sürüsünde RMSE 390.7→290.8 px (-%25.6) iyileşmiştir.",
+        "• **Kısıtlar:** 4.95 m/s yan rüzgarda yengeç açısı kaynaklı yatay kayma (342 px) ve 6-İHA geçişlerinde geniş açılı hedeflere sert dönüş gözlenmiştir.",
+    ], font_sz=8.1, leading=11.0)
+    draw_card(5.94, 13.10, 5.46, 2.76, "SONUÇ VE GELECEK ÇALIŞMA", [
+        "• **Sonuç 1 (Algılama & Hız):** Asenkron YOLOv8n (imgsz=960) ve -1.2 m gökyüzü ofsetiyle **%88.79 Recall**, **1.4 ms döngü (730 FPS)** ve **109 adet 4s kilit** başarılmıştır.",
+        "• **Sonuç 2 (İstatistik & Ölçeklenebilirlik):** 3 senaryo tekrarları, çift gerçek 6-DOF ArduPlane takibi (20.2 m) ve 6 uçaklı sürü seçimi + 2B Taktik Radar doğrulanmıştır.",
+        "• **Gelecek Çalışma — ÇMF-AI-LAB:** Aynı karma veri kümesinde **YOLOv8n / s / m** ve 640 vs 960 çözünürlük kıyası yapılacaktır.",
+        "• **Gelecek Çalışma — Gömülü Optimizasyon:** **Jetson / Raspberry Pi** üzerinde ONNX/TensorRT gerçek zamanlı çıkarım gecikmesi ve güç ölçümü alınacaktır.",
+        "• **Gelecek Çalışma — Dayanıklı Kontrol:** Yan rüzgar için L1 integral telafisi ve çoklu-hedef geçişlerinde ön-konu (< 65°) yumuşatması eklenecektir.",
+    ], font_sz=8.2, leading=11.3)
 
     # Footer
     c.setFillColor(colors.HexColor("#0D3B66"))

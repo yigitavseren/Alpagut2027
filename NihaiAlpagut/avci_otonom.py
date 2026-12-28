@@ -871,6 +871,19 @@ class AlpagutAvciTakip:
         self.son_tum_kutular = []
         self.taktik_harita = TaktikHarita2D() if self.args.taktik_harita else None
 
+        # Interaktif yari-saydam HUD & Radar panel durumlari (alt kose baslangic, tıkla ac/kapa, surukle-birak)
+        self.osd_acik = True
+        self.radar_acik = True
+        self.osd_pos = None      # [x, y] ilk karede alt-sola yerlesir
+        self.radar_pos = None    # [x, y] ilk karede alt-saga yerlesir
+        self.osd_kutu = None
+        self.osd_btn = None
+        self.radar_kutu = None
+        self.radar_btn = None
+        self._suruklenen = None
+        self._surukle_ofset = (0, 0)
+        self._son_ekran_boyut = (1280, 720)
+
         self.async_yolo = None
         if not self.args.oracle and not self.args.no_yolo:
             if not torch.cuda.is_available():
@@ -1176,9 +1189,65 @@ class AlpagutAvciTakip:
 
         self._takip_dongusu()
 
+    def _fare_olayi(self, event, x, y, flags, param):
+        w, h = self._son_ekran_boyut
+        if event == cv2.EVENT_LBUTTONDOWN:
+            if self.osd_btn is not None:
+                bx1, by1, bx2, by2 = self.osd_btn
+                if bx1 <= x <= bx2 and by1 <= y <= by2:
+                    self.osd_acik = not self.osd_acik
+                    return
+            if self.radar_btn is not None:
+                bx1, by1, bx2, by2 = self.radar_btn
+                if bx1 <= x <= bx2 and by1 <= y <= by2:
+                    self.radar_acik = not self.radar_acik
+                    return
+            if self.osd_kutu is not None and self.osd_pos is not None:
+                kx1, ky1, kx2, ky2 = self.osd_kutu
+                if kx1 <= x <= kx2 and ky1 <= y <= ky2:
+                    self._suruklenen = "osd"
+                    self._surukle_ofset = (x - self.osd_pos[0], y - self.osd_pos[1])
+                    return
+            if self.radar_kutu is not None and self.radar_pos is not None:
+                kx1, ky1, kx2, ky2 = self.radar_kutu
+                if kx1 <= x <= kx2 and ky1 <= y <= ky2:
+                    self._suruklenen = "radar"
+                    self._surukle_ofset = (x - self.radar_pos[0], y - self.radar_pos[1])
+                    return
+        elif event == cv2.EVENT_MOUSEMOVE:
+            if self._suruklenen == "osd" and self.osd_pos is not None and self.osd_kutu is not None:
+                kw = self.osd_kutu[2] - self.osd_kutu[0]
+                kh = self.osd_kutu[3] - self.osd_kutu[1]
+                nx = int(np.clip(x - self._surukle_ofset[0], 4, max(4, w - kw - 4)))
+                ny = int(np.clip(y - self._surukle_ofset[1], 4, max(4, h - kh - 4)))
+                self.osd_pos = [nx, ny]
+            elif self._suruklenen == "radar" and self.radar_pos is not None and self.radar_kutu is not None:
+                kw = self.radar_kutu[2] - self.radar_kutu[0]
+                kh = self.radar_kutu[3] - self.radar_kutu[1]
+                nx = int(np.clip(x - self._surukle_ofset[0], 4, max(4, w - kw - 4)))
+                ny = int(np.clip(y - self._surukle_ofset[1], 4, max(4, h - kh - 4)))
+                self.radar_pos = [nx, ny]
+        elif event == cv2.EVENT_LBUTTONUP:
+            self._suruklenen = None
+
+    @staticmethod
+    def _yari_saydam_kutu(frame, x1, y1, x2, y2, dolgu=(12, 16, 22), alpha=0.46, cerceve=None):
+        h, w, _ = frame.shape
+        cx1, cy1 = max(0, int(x1)), max(0, int(y1))
+        cx2, cy2 = min(w, int(x2)), min(h, int(y2))
+        if cx2 <= cx1 or cy2 <= cy1:
+            return
+        roi = frame[cy1:cy2, cx1:cx2]
+        katman = np.empty_like(roi)
+        katman[:] = dolgu
+        cv2.addWeighted(katman, alpha, roi, 1.0 - alpha, 0.0, roi)
+        if cerceve is not None:
+            cv2.rectangle(frame, (cx1, cy1), (cx2 - 1, cy2 - 1), cerceve, 1)
+
     def _takip_dongusu(self):
         cv2.namedWindow(self.pencere_adi, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.pencere_adi, self.args.win_w, self.args.win_h)
+        cv2.setMouseCallback(self.pencere_adi, self._fare_olayi)
 
         baslangic_t = time.time()
         frame_id = 0
@@ -1581,7 +1650,11 @@ class AlpagutAvciTakip:
                 self.taktik_harita.goster(tuval_2d)
 
             tus = cv2.waitKey(1) & 0xFF
-            if tus == ord('q') or tus == 27:
+            if tus == ord('h') or tus == ord('H'):
+                yeni_durum = not (self.osd_acik or self.radar_acik)
+                self.osd_acik = yeni_durum
+                self.radar_acik = yeni_durum
+            elif tus == ord('q') or tus == 27:
                 print("\n[BILGI] Cikis tusuna basildi.")
                 self.calisiyor = False
                 break
@@ -1641,88 +1714,135 @@ class AlpagutAvciTakip:
             etiket = f"HEDEF %{hedef_conf*100:.0f}{hedef_etiket_ek}" if self.durum != "KOMUT_TUTMA" else "KOMUT TUTMA"
             cv2.putText(frame, etiket, (x1, max(20, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, kutu_renk, 2)
 
-        # Coklu hedef aktifse sag ustte Filo Hedef Radari paneli ciz
+        self._son_ekran_boyut = (w, h)
+
+        # Coklu hedef aktifse sag-alt (baslangic) Filo Hedef Radari paneli (yari-saydam, suruklenebilir, tikla ac/kapa)
         if self.hedef_secici is not None and self.hedef_secici.son_rapor:
             rapor = self.hedef_secici.son_rapor[:6]
-            panel_w = 360
-            panel_x1 = w - panel_w - 10
-            panel_y2 = 42 + len(rapor) * 20 + 26
-            cv2.rectangle(frame, (panel_x1, 10), (w - 10, panel_y2), (10, 15, 20), -1)
-            cv2.rectangle(frame, (panel_x1, 10), (w - 10, panel_y2), (70, 130, 180), 1)
-            cv2.putText(
-                frame,
-                f"HEDEF RADARI ({len(self.hedef_secici.son_rapor)} IHA) | Vurus: {self.toplam_vurus_sayisi}",
-                (panel_x1 + 10, 30),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.48,
-                (0, 220, 255),
-                1,
-            )
-            for idx, r in enumerate(rapor):
-                yy = 52 + idx * 20
-                aktif_mi = (r["ad"] == self.hedef_secici.secili_hedef)
-                satir_renk = (0, 255, 100) if aktif_mi else ((140, 140, 140) if r["sogutmada"] else (220, 220, 220))
-                durum_ek = "TAKIP" if aktif_mi else (f"VUR:{r['vurus']}" if r["vurus"] > 0 else f"A:{r['burun_deg']:3.0f}*")
-                satir = f"{'*' if aktif_mi else ' '} {r['ad']:7s} {r['dist_m']:5.0f}m S:{r['skor']:4.0f} {durum_ek}"
-                cv2.putText(frame, satir, (panel_x1 + 10, yy), cv2.FONT_HERSHEY_SIMPLEX, 0.43, satir_renk, 1)
-            if self.aktif_kilit_s > 0.05:
-                kilit_yuzde = min(100, int((self.aktif_kilit_s / 4.0) * 100))
+            if self.radar_acik:
+                r_w = 340
+                r_h = 34 + len(rapor) * 19 + (22 if self.aktif_kilit_s > 0.05 else 6)
+                if self.radar_pos is None:
+                    self.radar_pos = [w - r_w - 10, h - r_h - 10]
+                rx1 = int(np.clip(self.radar_pos[0], 4, max(4, w - r_w - 4)))
+                ry1 = int(np.clip(self.radar_pos[1], 4, max(4, h - r_h - 4)))
+                self.radar_pos = [rx1, ry1]
+                rx2, ry2 = rx1 + r_w, ry1 + r_h
+                self.radar_kutu = (rx1, ry1, rx2, ry2)
+                self.radar_btn = (rx2 - 32, ry1 + 2, rx2 - 2, ry1 + 24)
+
+                self._yari_saydam_kutu(frame, rx1, ry1, rx2, ry2, dolgu=(10, 15, 22), alpha=0.45, cerceve=(70, 130, 180))
                 cv2.putText(
                     frame,
-                    f"KILIT SAYACI: {self.aktif_kilit_s:.1f}s / 4.0s (%{kilit_yuzde})",
-                    (panel_x1 + 10, panel_y2 - 8),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.46,
-                    (0, 255, 255),
-                    1,
+                    f"RADAR ({len(self.hedef_secici.son_rapor)} IHA) | V:{self.toplam_vurus_sayisi}",
+                    (rx1 + 10, ry1 + 20),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.47, (0, 220, 255), 1,
                 )
+                cv2.rectangle(frame, (self.radar_btn[0], self.radar_btn[1]), (self.radar_btn[2], self.radar_btn[3]), (80, 120, 160), 1)
+                cv2.putText(frame, "[-]", (self.radar_btn[0] + 4, self.radar_btn[1] + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (220, 220, 220), 1)
 
-        # Sol Ust Bilgi Paneli (OSD)
+                for idx, r in enumerate(rapor):
+                    yy = ry1 + 40 + idx * 19
+                    aktif_mi = (r["ad"] == self.hedef_secici.secili_hedef)
+                    satir_renk = (0, 255, 110) if aktif_mi else ((155, 155, 155) if r["sogutmada"] else (225, 225, 225))
+                    durum_ek = "TAKIP" if aktif_mi else (f"VUR:{r['vurus']}" if r["vurus"] > 0 else f"A:{r['burun_deg']:3.0f}*")
+                    satir = f"{'*' if aktif_mi else ' '} {r['ad']:7s} {r['dist_m']:5.0f}m S:{r['skor']:4.0f} {durum_ek}"
+                    cv2.putText(frame, satir, (rx1 + 10, yy), cv2.FONT_HERSHEY_SIMPLEX, 0.41, satir_renk, 1)
+                if self.aktif_kilit_s > 0.05:
+                    kilit_yuzde = min(100, int((self.aktif_kilit_s / 4.0) * 100))
+                    cv2.putText(
+                        frame,
+                        f"KILIT: {self.aktif_kilit_s:.1f}s / 4.0s (%{kilit_yuzde})",
+                        (rx1 + 10, ry2 - 8),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.44, (0, 255, 255), 1,
+                    )
+            else:
+                pill_w, pill_h = 155, 26
+                if self.radar_pos is None:
+                    self.radar_pos = [w - pill_w - 10, h - pill_h - 10]
+                rx1 = int(np.clip(self.radar_pos[0], 4, max(4, w - pill_w - 4)))
+                ry1 = int(np.clip(self.radar_pos[1], 4, max(4, h - pill_h - 4)))
+                rx2, ry2 = rx1 + pill_w, ry1 + pill_h
+                self.radar_kutu = (rx1, ry1, rx2, ry2)
+                self.radar_btn = (rx1, ry1, rx2, ry2)
+                self._yari_saydam_kutu(frame, rx1, ry1, rx2, ry2, dolgu=(10, 15, 22), alpha=0.50, cerceve=(70, 130, 180))
+                cv2.putText(frame, f"[+] RADAR | V:{self.toplam_vurus_sayisi}", (rx1 + 8, ry1 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (0, 220, 255), 1)
+        else:
+            self.radar_kutu = None
+            self.radar_btn = None
+
+        # Bilgi Paneli (OSD) — baslangicta alt-sol (cimen ustu), yari-saydam, tikla ac/kapa + surukle
         if self.durum in ["TAKIP", "TAKIP_KONUM"]:
             renk = (0, 255, 0)
         elif self.durum in ["KOMUT_TUTMA", "STATIK_TEST"]:
             renk = (0, 255, 255)
         elif self.durum == "KALKIS":
-            renk = (255, 100, 0)
+            renk = (255, 140, 40)
         elif self.durum == "YER_TAKSI":
             renk = (255, 200, 0)
         else:
             renk = (0, 165, 255)
 
-        cv2.rectangle(frame, (10, 10), (430, 205), (0, 0, 0), -1)
-        cv2.putText(frame, f"MOD: {self.durum}", (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.7, renk, 2)
-        cv2.putText(frame, f"Otopilot: {self.otopilot.aktif_mod} | Gecikme: {infer_ms:.1f}ms", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        cv2.putText(frame, f"Irtifa (AGL): {self.otopilot.irtifa_agl:.1f}m | Hiz: {self.otopilot.hava_hizi:.1f}m/s", (20, 85), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        gt_str = f"{gt_dist_m:.1f}m" if not np.isnan(gt_dist_m) else "---"
-        cv2.putText(frame, f"Pusula: {int(self.otopilot.pusula)}* | GT Mesafe: {gt_str}", (20, 110), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        if self.osd_acik:
+            ow, oh = 385, 178
+            if self.osd_pos is None:
+                self.osd_pos = [10, h - oh - 10]
+            ox1 = int(np.clip(self.osd_pos[0], 4, max(4, w - ow - 4)))
+            oy1 = int(np.clip(self.osd_pos[1], 4, max(4, h - oh - 4)))
+            self.osd_pos = [ox1, oy1]
+            ox2, oy2 = ox1 + ow, oy1 + oh
+            self.osd_kutu = (ox1, oy1, ox2, oy2)
+            self.osd_btn = (ox2 - 32, oy1 + 2, ox2 - 2, oy1 + 24)
 
-        if self.durum == "TAKIP_KONUM":
-            go = self.son_gudum_ozet
-            if go is not None:
-                cv2.putText(frame, f"Faz: {go.get('hiz_fazi', '-')} | HedefHiz: {go.get('hedef_hiz_est', 0.0):.1f}m/s", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
-                cv2.putText(frame, f"Emir Hiz: {go['onerilen_hiz']:.1f}m/s | Hedef Alt: {go['wp_alt']:.1f}m", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, renk, 1)
+            self._yari_saydam_kutu(frame, ox1, oy1, ox2, oy2, dolgu=(10, 14, 20), alpha=0.45, cerceve=(80, 110, 140))
+            cv2.rectangle(frame, (self.osd_btn[0], self.osd_btn[1]), (self.osd_btn[2], self.osd_btn[3]), (90, 120, 150), 1)
+            cv2.putText(frame, "[-]", (self.osd_btn[0] + 4, self.osd_btn[1] + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (220, 220, 220), 1)
+
+            cv2.putText(frame, f"MOD: {self.durum}", (ox1 + 10, oy1 + 24), cv2.FONT_HERSHEY_SIMPLEX, 0.60, renk, 2)
+            cv2.putText(frame, f"Otopilot: {self.otopilot.aktif_mod} | Gecikme: {infer_ms:.1f}ms", (ox1 + 10, oy1 + 48), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1)
+            cv2.putText(frame, f"Irtifa: {self.otopilot.irtifa_agl:.1f}m | Hiz: {self.otopilot.hava_hizi:.1f}m/s", (ox1 + 10, oy1 + 71), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1)
+            gt_str = f"{gt_dist_m:.1f}m" if not np.isnan(gt_dist_m) else "---"
+            cv2.putText(frame, f"Pusula: {int(self.otopilot.pusula)}* | GT Mesafe: {gt_str}", (ox1 + 10, oy1 + 94), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1)
+
+            if self.durum == "TAKIP_KONUM":
+                go = self.son_gudum_ozet
+                if go is not None:
+                    cv2.putText(frame, f"Faz: {go.get('hiz_fazi', '-')} | HedefHiz: {go.get('hedef_hiz_est', 0.0):.1f}m/s", (ox1 + 10, oy1 + 117), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (0, 255, 255), 1)
+                    cv2.putText(frame, f"Emir: {go['onerilen_hiz']:.1f}m/s | Hedef Alt: {go['wp_alt']:.1f}m", (ox1 + 10, oy1 + 140), cv2.FONT_HERSHEY_SIMPLEX, 0.46, renk, 1)
+                else:
+                    cv2.putText(frame, "Kalman Kestirici Hedef Bekliyor...", (ox1 + 10, oy1 + 117), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (180, 180, 180), 1)
+                    cv2.putText(frame, "GUIDED Konum Gudumu", (ox1 + 10, oy1 + 140), cv2.FONT_HERSHEY_SIMPLEX, 0.46, renk, 1)
+            elif self.durum in ["TAKIP", "KOMUT_TUTMA"]:
+                cv2.putText(frame, f"Piksel Hata: ({self.anlik_hata_x:+4d}, {self.anlik_hata_y:+4d})", (ox1 + 10, oy1 + 117), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (0, 255, 255), 1)
+                cv2.putText(frame, f"Roll {math.degrees(self.anlik_cmd_roll):+5.1f}* | Pitch {math.degrees(self.anlik_cmd_pitch):+5.1f}*", (ox1 + 10, oy1 + 140), cv2.FONT_HERSHEY_SIMPLEX, 0.46, renk, 1)
+            elif self.durum == "STATIK_TEST":
+                cv2.putText(frame, f"Piksel Hata: ({self.anlik_hata_x:+4d}, {self.anlik_hata_y:+4d})", (ox1 + 10, oy1 + 117), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (0, 255, 255), 1)
+                durum_metin = f"HEDEF KILITLI (%{hedef_conf*100:.0f})" if hedef_kutu is not None else "HEDEF ARANIYOR"
+                cv2.putText(frame, f"Statik Test: {durum_metin}", (ox1 + 10, oy1 + 140), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1)
+            elif self.durum == "YER_TAKSI":
+                cv2.putText(frame, f"Piksel Hata: ({self.anlik_hata_x:+4d}, {self.anlik_hata_y:+4d})", (ox1 + 10, oy1 + 117), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (0, 255, 255), 1)
+                cv2.putText(frame, "Pistte Taksi Takibi", (ox1 + 10, oy1 + 140), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1)
+            elif self.durum == "KALKIS":
+                cv2.putText(frame, f"Kalkis: {self.otopilot.irtifa_agl:.1f}m / 22.0m", (ox1 + 10, oy1 + 117), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (0, 255, 255), 1)
+                durum_not = "Hedef Kilitli (Tirmanis)" if hedef_kutu is not None else "Pistten havalaniliyor..."
+                cv2.putText(frame, durum_not, (ox1 + 10, oy1 + 140), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (180, 180, 180), 1)
             else:
-                cv2.putText(frame, "Kalman Kestirici Hedef Bekliyor...", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 180, 180), 1)
-                cv2.putText(frame, "GUIDED Konum Gudumu", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, renk, 1)
-        elif self.durum in ["TAKIP", "KOMUT_TUTMA"]:
-            cv2.putText(frame, f"Piksel Hata: ({self.anlik_hata_x:+4d}, {self.anlik_hata_y:+4d})", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
-            cv2.putText(frame, f"Emir: Roll {math.degrees(self.anlik_cmd_roll):+5.1f}* | Pitch {math.degrees(self.anlik_cmd_pitch):+5.1f}*", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, renk, 1)
-        elif self.durum == "STATIK_TEST":
-            cv2.putText(frame, f"Piksel Hata: ({self.anlik_hata_x:+4d}, {self.anlik_hata_y:+4d})", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
-            durum_metin = f"HEDEF KILITLI (%{hedef_conf*100:.0f})" if hedef_kutu is not None else "HEDEF ARANIYOR"
-            cv2.putText(frame, f"Statik Test: {durum_metin}", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        elif self.durum == "YER_TAKSI":
-            cv2.putText(frame, f"Piksel Hata: ({self.anlik_hata_x:+4d}, {self.anlik_hata_y:+4d})", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
-            cv2.putText(frame, "Pistte Taksi Takibi", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        elif self.durum == "KALKIS":
-            cv2.putText(frame, f"Kalkis Tirmanisi: {self.otopilot.irtifa_agl:.1f}m / 22.0m", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
-            durum_not = "Hedef Kilitli (Tirmanis Suruyor)" if hedef_kutu is not None else "Pistten havalaniliyor..."
-            cv2.putText(frame, durum_not, (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 180, 180), 1)
-        else:
-            cv2.putText(frame, "Piksel Hata: 360* GOKYUZU TARANIYOR", (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 180, 180), 1)
-            cv2.putText(frame, f"Arama Devriyesi: Roll {math.degrees(self.anlik_cmd_roll):+5.1f}*", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 165, 255), 1)
+                cv2.putText(frame, "360* GOKYUZU TARANIYOR", (ox1 + 10, oy1 + 117), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (180, 180, 180), 1)
+                cv2.putText(frame, f"Arama Roll: {math.degrees(self.anlik_cmd_roll):+5.1f}*", (ox1 + 10, oy1 + 140), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (0, 165, 255), 1)
 
-        cv2.putText(frame, f"KAYIT: {self.args.senaryo} ({self.loglayici.satir_sayisi} kare)", (20, 185), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 220, 160), 1)
+            cv2.putText(frame, f"{self.args.senaryo} ({self.loglayici.satir_sayisi}) | H:Gizle / Surukle", (ox1 + 10, oy1 + 164), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (160, 220, 160), 1)
+        else:
+            pill_w, pill_h = 200, 26
+            if self.osd_pos is None:
+                self.osd_pos = [10, h - pill_h - 10]
+            ox1 = int(np.clip(self.osd_pos[0], 4, max(4, w - pill_w - 4)))
+            oy1 = int(np.clip(self.osd_pos[1], 4, max(4, h - pill_h - 4)))
+            ox2, oy2 = ox1 + pill_w, oy1 + pill_h
+            self.osd_kutu = (ox1, oy1, ox2, oy2)
+            self.osd_btn = (ox1, oy1, ox2, oy2)
+            gt_str = f"{gt_dist_m:.0f}m" if not np.isnan(gt_dist_m) else "---"
+            self._yari_saydam_kutu(frame, ox1, oy1, ox2, oy2, dolgu=(10, 14, 20), alpha=0.50, cerceve=(80, 110, 140))
+            cv2.putText(frame, f"[+] HUD | {self.durum[:7]} {gt_str}", (ox1 + 8, oy1 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.44, renk, 1)
 
     def kapat(self):
         print("\n[KAPATILIYOR] Sistem guvenle sonlandiriliyor...")
